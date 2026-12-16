@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { ArrowLeftRight, CheckCircle2, ChevronRight, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   Account,
   argbToCss,
@@ -16,16 +16,17 @@ import {
   SYSTEM_KEY_DEBT
 } from '../types';
 import {
-  budgetPace,
   debtRemaining,
   epochDayToIso,
   formatCurrency,
   formatShortDate,
-  isoToEpochDay
+  isoToEpochDay,
+  splitCurrency
 } from '../analytics';
 import { useBarya } from '../store';
 
-type PlanSection = 'BUDGETS' | 'DEBTS' | 'ACCOUNTS' | 'GOALS';
+type PlanSection = 'BUDGETS' | 'DEBTS' | 'GOALS';
+type DebtFilter = 'OWED_TO_ME' | 'I_OWE' | 'SETTLED';
 
 export const PlanScreen: React.FC = () => {
   const {
@@ -55,10 +56,12 @@ export const PlanScreen: React.FC = () => {
   } = useBarya();
 
   const [section, setSection] = useState<PlanSection>('BUDGETS');
+  const [debtFilter, setDebtFilter] = useState<DebtFilter>('OWED_TO_ME');
+  const [showAccountsSheet, setShowAccountsSheet] = useState(false);
 
-  // ---- Budget Modal State ----
+  // Budget Modal
   const [budgetModal, setBudgetModal] = useState<Partial<Budget> | null>(null);
-  const [bCatId, setBCatId] = useState<string>('');
+  const [bCatId, setBCatId] = useState('');
   const [bLimit, setBLimit] = useState('');
   const [bPeriod, setBPeriod] = useState<BudgetPeriod>('MONTHLY');
   const [bAnchor, setBAnchor] = useState<BudgetCycleAnchor>('STARTS_ON');
@@ -94,7 +97,7 @@ export const PlanScreen: React.FC = () => {
     setBudgetModal(null);
   };
 
-  // ---- Debt Modal State ----
+  // Debt Modal
   const [debtModal, setDebtModal] = useState<Partial<Debt> | null>(null);
   const [dName, setDName] = useState('');
   const [dNote, setDNote] = useState('');
@@ -105,7 +108,6 @@ export const PlanScreen: React.FC = () => {
   const [dDue, setDDue] = useState('');
   const [dLogTx, setDLogTx] = useState(true);
   const [dAccId, setDAccId] = useState('');
-
   const [payDebtModal, setPayDebtModal] = useState<Debt | null>(null);
   const [payAmt, setPayAmt] = useState('');
   const [payLogTx, setPayLogTx] = useState(true);
@@ -117,7 +119,7 @@ export const PlanScreen: React.FC = () => {
     setDNote(existing?.note ?? '');
     setDTotal(existing ? String(existing.totalAmount) : '');
     setDPaid(existing ? String(existing.paidAmount) : '0');
-    setDDir(existing?.direction ?? 'OWED_TO_ME');
+    setDDir(existing?.direction ?? (debtFilter === 'I_OWE' ? 'I_OWE' : 'OWED_TO_ME'));
     setDEmoji(existing?.emoji ?? '🤝');
     setDDue(existing?.dueEpochDay != null ? epochDayToIso(existing.dueEpochDay) : '');
     setDLogTx(!existing);
@@ -134,7 +136,7 @@ export const PlanScreen: React.FC = () => {
         personName: dName.trim(),
         note: dNote.trim(),
         emoji: dEmoji,
-        colorHex: debtModal?.colorHex ?? CATEGORY_COLORS[0],
+        colorHex: debtModal?.colorHex ?? (dDir === 'OWED_TO_ME' ? CATEGORY_COLORS[21] : CATEGORY_COLORS[1]),
         totalAmount: total,
         paidAmount: Math.min(total, Math.max(0, paid)),
         direction: dDir,
@@ -149,14 +151,13 @@ export const PlanScreen: React.FC = () => {
     setDebtModal(null);
   };
 
-  // ---- Account & Transfer State ----
+  // Account & Transfer Modals
   const [accModal, setAccModal] = useState<Partial<Account> | null>(null);
   const [aName, setAName] = useState('');
   const [aBal, setABal] = useState('');
   const [aSource, setASource] = useState(MONEY_SOURCES[0].key);
   const [aColor, setAColor] = useState(CATEGORY_COLORS[0]);
   const [aDigits, setADigits] = useState('');
-
   const [transferModal, setTransferModal] = useState(false);
   const [trFrom, setTrFrom] = useState('');
   const [trTo, setTrTo] = useState('');
@@ -194,13 +195,12 @@ export const PlanScreen: React.FC = () => {
     }
     const created = moveMoney(fromId, toId, amt);
     setTransferModal(false);
+    setShowAccountsSheet(false);
     setTrAmt('');
-    if (created) {
-      showToast(`Moved ${formatCurrency(amt, currency)}`, () => deleteTransfer(created.id));
-    }
+    if (created) showToast(`Moved ${formatCurrency(amt, currency)}`, () => deleteTransfer(created.id));
   };
 
-  // ---- Goal Modal State ----
+  // Goal Modals
   const [goalModal, setGoalModal] = useState<Partial<Goal> | null>(null);
   const [gName, setGName] = useState('');
   const [gEmoji, setGEmoji] = useState('🎯');
@@ -208,7 +208,6 @@ export const PlanScreen: React.FC = () => {
   const [gSaved, setGSaved] = useState('');
   const [gDue, setGDue] = useState('');
   const [gColor, setGColor] = useState(CATEGORY_COLORS[1]);
-
   const [goalMoveModal, setGoalMoveModal] = useState<Goal | null>(null);
   const [gmAmt, setGmAmt] = useState('');
   const [gmDir, setGmDir] = useState<'IN' | 'OUT'>('IN');
@@ -242,60 +241,128 @@ export const PlanScreen: React.FC = () => {
   };
 
   const expenseCategories = categories.filter((c) => c.type === 'EXPENSE' && c.systemKey !== SYSTEM_KEY_DEBT);
-  const activeDebts = debts.filter((d) => !d.isSettled);
-  const settledDebts = debts.filter((d) => d.isSettled);
   const totalBalance = accounts.reduce((s, a) => s + a.balance, 0);
+  const filteredDebts = debts.filter((d) => {
+    const rem = debtRemaining(d);
+    if (debtFilter === 'OWED_TO_ME') return d.direction === 'OWED_TO_ME' && !d.isSettled && rem > 0.005;
+    if (debtFilter === 'I_OWE') return d.direction === 'I_OWE' && !d.isSettled && rem > 0.005;
+    return d.isSettled || rem <= 0.005;
+  });
+
+  const handleHeaderPlus = () => {
+    if (section === 'BUDGETS') openBudgetModal();
+    else if (section === 'DEBTS') openDebtModal();
+    else openGoalModal();
+  };
 
   return (
-    <div className="page">
-      <h1 style={{ margin: '0 0 14px', fontSize: 26, letterSpacing: -0.5 }}>Plan</h1>
+    <div style={{ minHeight: '100dvh', paddingBottom: 112 }}>
+      {/* Exact Barya Plan Header: GlassSegmentedPicker (Budgets | Debts | Goals) + Glass Circle "+" */}
+      <div className="between" style={{ padding: '16px 16px 12px', gap: 12 }}>
+        <div className="glass-seg">
+          {(['BUDGETS', 'DEBTS', 'GOALS'] as PlanSection[]).map((s) => (
+            <button key={s} className={`glass-seg-item ${section === s ? 'active' : ''}`} onClick={() => setSection(s)}>
+              {s[0] + s.slice(1).toLowerCase()}
+            </button>
+          ))}
+        </div>
 
-      <div className="seg-control" style={{ marginBottom: 16 }}>
-        {(['BUDGETS', 'DEBTS', 'ACCOUNTS', 'GOALS'] as PlanSection[]).map((s) => (
-          <button key={s} className={`seg-btn ${section === s ? 'active' : ''}`} onClick={() => setSection(s)}>
-            {s[0] + s.slice(1).toLowerCase()}
-          </button>
-        ))}
+        <button className="glass-circle" onClick={handleHeaderPlus} aria-label="Add">
+          <Plus size={20} strokeWidth={2.4} />
+        </button>
       </div>
 
-      {/* ================= BUDGETS ================= */}
+      {/* ================= BUDGETS (with AccountsCard + Overall + 2-col Category Tiles) ================= */}
       {section === 'BUDGETS' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ padding: '4px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* AccountsCard */}
+          <div className="dime-card" style={{ marginBottom: 8 }}>
+            <div className="between" style={{ marginBottom: accounts.length ? 10 : 0 }}>
+              <button style={{ textAlign: 'left', flex: 1 }} onClick={() => setShowAccountsSheet(true)}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-sub)' }}>Accounts</div>
+                <div className="dual-amount" style={{ fontSize: 26, fontWeight: 600, marginTop: 2 }}>
+                  <span className="dual-prefix">{splitCurrency(totalBalance, currency).prefix}</span>
+                  <span>{splitCurrency(totalBalance, currency).digits}</span>
+                </div>
+              </button>
+              <div className="row" style={{ gap: 6 }}>
+                {accounts.length >= 2 && (
+                  <button
+                    className="glass-circle"
+                    style={{ width: 38, height: 38 }}
+                    onClick={() => {
+                      setTrFrom(String(accounts[0].id));
+                      setTrTo(String(accounts[1].id));
+                      setTrAmt('');
+                      setTransferModal(true);
+                    }}
+                    aria-label="Move money"
+                  >
+                    <ArrowLeftRight size={16} />
+                  </button>
+                )}
+                <button className="glass-circle" style={{ width: 38, height: 38 }} onClick={() => openAccModal()} aria-label="Add account">
+                  <Plus size={17} />
+                </button>
+              </div>
+            </div>
+
+            {accounts.length > 0 && (
+              <div className="hscroll">
+                {accounts.map((a) => (
+                  <button
+                    key={a.id}
+                    className="pill"
+                    style={{ flexShrink: 0, background: argbToCss(a.colorHex, 0.14) }}
+                    onClick={() => openAccModal(a)}
+                  >
+                    <span>{a.type.emoji}</span>
+                    <span>{a.name}</span>
+                    <span className="tnum" style={{ opacity: 0.75 }}>{formatCurrency(a.balance, currency)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Overall Budget Card */}
           {overallBudgetStatus ? (
-            <button className="card" style={{ textAlign: 'left' }} onClick={() => openBudgetModal(overallBudgetStatus.budget)}>
-              <div className="between" style={{ marginBottom: 8 }}>
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>
-                    Overall Budget · {overallBudgetStatus.cycleRangeLabel}
-                  </div>
-                  <div className="tnum" style={{ fontSize: 28, fontWeight: 700, marginTop: 2, color: overallBudgetStatus.isOverBudget ? 'var(--danger)' : 'var(--text)' }}>
-                    {overallBudgetStatus.isOverBudget
-                      ? `${formatCurrency(Math.abs(overallBudgetStatus.remaining), currency)} over`
-                      : `${formatCurrency(overallBudgetStatus.remaining, currency)} left`}
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-sub)', fontWeight: 600 }}>Safe today</div>
-                  <div className="tnum" style={{ fontSize: 17, fontWeight: 700, color: 'var(--income)' }}>
-                    {formatCurrency(overallBudgetStatus.dailySafeAllowance, currency)}
-                  </div>
-                </div>
+            <button className="dime-card" style={{ textAlign: 'left' }} onClick={() => openBudgetModal(overallBudgetStatus.budget)}>
+              <div className="between" style={{ marginBottom: 6 }}>
+                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)' }}>Overall</span>
+                <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-sub)' }}>{overallBudgetStatus.cycleRangeLabel}</span>
               </div>
 
-              <div className="progress-track" style={{ height: 10, marginBottom: 8 }}>
+              <div className="between" style={{ alignItems: 'baseline', marginBottom: 10 }}>
+                <div className="row" style={{ alignItems: 'baseline', gap: 5 }}>
+                  <div
+                    className="dual-amount"
+                    style={{
+                      fontSize: 34,
+                      fontWeight: 600,
+                      color: overallBudgetStatus.isOverBudget ? 'var(--budget-red)' : 'var(--text)'
+                    }}
+                  >
+                    <span className="dual-prefix">{splitCurrency(Math.abs(overallBudgetStatus.remaining), currency).prefix}</span>
+                    <span>{splitCurrency(Math.abs(overallBudgetStatus.remaining), currency).digits}</span>
+                  </div>
+                  <span style={{ fontSize: 16, fontWeight: 500, color: 'var(--text-sub)' }}>
+                    {overallBudgetStatus.isOverBudget ? 'over' : 'left'}
+                  </span>
+                </div>
+                <span className="tnum" style={{ fontSize: 13, fontWeight: 600, color: 'var(--income)' }}>
+                  {formatCurrency(overallBudgetStatus.dailySafeAllowance, currency)}/day
+                </span>
+              </div>
+
+              <div className="budget-meter" style={{ marginBottom: 8 }}>
                 <div
-                  className="progress-fill"
+                  className="budget-meter-fill"
                   style={{
                     width: `${Math.min(100, overallBudgetStatus.progressRatio * 100)}%`,
-                    background:
-                      budgetPace(overallBudgetStatus) === 'OVER'
-                        ? 'var(--danger)'
-                        : budgetPace(overallBudgetStatus) === 'AHEAD'
-                          ? 'var(--yellow)'
-                          : 'var(--income)'
+                    background: overallBudgetStatus.isOverBudget ? 'var(--budget-red)' : 'var(--dark-bg)'
                   }}
                 />
-                {/* Elapsed pace marker */}
                 <div
                   style={{
                     position: 'absolute',
@@ -303,291 +370,255 @@ export const PlanScreen: React.FC = () => {
                     bottom: 0,
                     left: `${Math.min(100, overallBudgetStatus.elapsedPeriodRatio * 100)}%`,
                     width: 2,
-                    background: 'var(--text)',
-                    opacity: 0.45
+                    background: 'var(--text-sub)',
+                    opacity: 0.6
                   }}
                 />
               </div>
 
-              <div className="between" style={{ fontSize: 12, color: 'var(--text-sub)' }}>
-                <span className="tnum">
-                  Spent {formatCurrency(overallBudgetStatus.spent, currency)} of {formatCurrency(overallBudgetStatus.limit, currency)}
-                </span>
-                <span>{overallBudgetStatus.daysRemainingInPeriod}d left</span>
+              <div className="between tnum" style={{ fontSize: 13, color: 'var(--text-sub)' }}>
+                <span>{formatCurrency(overallBudgetStatus.spent, currency)} spent</span>
+                <span>{formatCurrency(overallBudgetStatus.limit, currency)} budget</span>
               </div>
-              {(overallBudgetStatus.lentOut > 0 || overallBudgetStatus.scheduled > 0 || overallBudgetStatus.addedIncome > 0) && (
-                <div style={{ marginTop: 6, fontSize: 11, color: 'var(--text-sub)', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                  {overallBudgetStatus.lentOut > 0 && <span>Lent out: {formatCurrency(overallBudgetStatus.lentOut, currency)}</span>}
-                  {overallBudgetStatus.scheduled > 0 && <span>Upcoming: {formatCurrency(overallBudgetStatus.scheduled, currency)}</span>}
-                  {overallBudgetStatus.addedIncome > 0 && <span>+Income: {formatCurrency(overallBudgetStatus.addedIncome, currency)}</span>}
-                </div>
-              )}
             </button>
           ) : (
-            <div className="card" style={{ textAlign: 'center', padding: 24 }}>
-              <div style={{ fontWeight: 700, marginBottom: 4 }}>No Overall Budget</div>
-              <div style={{ fontSize: 13, color: 'var(--text-sub)', marginBottom: 12 }}>
-                Set a weekly or monthly limit to see your daily safe-to-spend amount.
+            categoryBudgetStatuses.length === 0 && (
+              <div className="dime-card" style={{ textAlign: 'center', padding: '28px 16px' }}>
+                <div style={{ fontSize: 18, fontWeight: 600, marginBottom: 4 }}>No budgets yet</div>
+                <div style={{ fontSize: 14, color: 'var(--text-sub)', marginBottom: 14 }}>
+                  Set an overall or category budget to track your daily safe-to-spend.
+                </div>
+                <button className="pill active" onClick={() => openBudgetModal()}>Create Budget</button>
               </div>
-              <button className="pill active" style={{ padding: '8px 16px' }} onClick={() => openBudgetModal()}>
-                <Plus size={15} /> Create Budget
-              </button>
-            </div>
+            )
           )}
 
-          {categoryBudgetStatuses.map((st) => (
-            <button key={st.budget.id} className="card" style={{ textAlign: 'left' }} onClick={() => openBudgetModal(st.budget)}>
-              <div className="between" style={{ marginBottom: 8 }}>
-                <div className="row" style={{ gap: 10 }}>
-                  <div className="cat-badge" style={{ width: 34, height: 34, fontSize: 16, background: argbToCss(st.category?.colorHex ?? 0xFF279AF4, 0.18) }}>
-                    {st.category?.emoji ?? '📌'}
-                  </div>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 15 }}>{st.category?.name ?? 'Category'}</div>
-                    <div style={{ fontSize: 11, color: 'var(--text-sub)' }}>{st.cycleRangeLabel}</div>
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div className="tnum" style={{ fontWeight: 700, color: st.isOverBudget ? 'var(--danger)' : 'var(--text)' }}>
-                    {st.isOverBudget ? `${formatCurrency(Math.abs(st.remaining), currency)} over` : `${formatCurrency(st.remaining, currency)} left`}
-                  </div>
-                  <div className="tnum" style={{ fontSize: 11, color: 'var(--text-sub)' }}>
-                    {formatCurrency(st.spent, currency)} / {formatCurrency(st.limit, currency)}
-                  </div>
-                </div>
-              </div>
-              <div className="progress-track">
-                <div
-                  className="progress-fill"
-                  style={{
-                    width: `${Math.min(100, st.progressRatio * 100)}%`,
-                    background: st.isOverBudget ? 'var(--danger)' : argbToCss(st.category?.colorHex ?? 0xFF279AF4)
-                  }}
-                />
-              </div>
-            </button>
-          ))}
-
-          <button className="btn-secondary" style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }} onClick={() => openBudgetModal()}>
-            <Plus size={16} /> Add Budget
-          </button>
+          {/* Exact Barya 2-Column Category Budget Tiles */}
+          {categoryBudgetStatuses.length > 0 && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              {categoryBudgetStatuses.map((st) => {
+                const catColor = argbToCss(st.category?.colorHex ?? 0xFF279AF4);
+                return (
+                  <button
+                    key={st.budget.id}
+                    className="dime-card"
+                    style={{ textAlign: 'left', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}
+                    onClick={() => openBudgetModal(st.budget)}
+                  >
+                    <div className="row" style={{ gap: 8 }}>
+                      <div className="cat-icon" style={{ width: 32, height: 32, fontSize: 16, borderRadius: 10, background: argbToCss(st.category?.colorHex ?? 0xFF279AF4, 0.2) }}>
+                        {st.category?.emoji ?? '📌'}
+                      </div>
+                      <span style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {st.category?.name ?? 'Category'}
+                      </span>
+                    </div>
+                    <div>
+                      <div className="tnum" style={{ fontSize: 19, fontWeight: 600, color: st.isOverBudget ? 'var(--budget-red)' : 'var(--text)' }}>
+                        {formatCurrency(Math.abs(st.remaining), currency)}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>
+                        {st.isOverBudget ? 'over' : 'left'} of {formatCurrency(st.limit, currency)}
+                      </div>
+                    </div>
+                    <div className="budget-meter" style={{ height: 7 }}>
+                      <div
+                        className="budget-meter-fill"
+                        style={{ width: `${Math.min(100, st.progressRatio * 100)}%`, background: st.isOverBudget ? 'var(--budget-red)' : catColor }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {/* ================= DEBTS ================= */}
       {section === 'DEBTS' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ padding: '4px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div className="card">
-              <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>They Owe Me</div>
-              <div className="tnum" style={{ fontSize: 20, fontWeight: 700, color: 'var(--income)', marginTop: 4 }}>
+            <div className="dime-card">
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-sub)' }}>They Owe Me</div>
+              <div className="tnum" style={{ fontSize: 22, fontWeight: 600, color: 'var(--income)', marginTop: 4 }}>
                 {formatCurrency(debtSummary.totalOwedToMe, currency)}
               </div>
             </div>
-            <div className="card">
-              <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>I Owe</div>
-              <div className="tnum" style={{ fontSize: 20, fontWeight: 700, color: 'var(--danger)', marginTop: 4 }}>
+            <div className="dime-card">
+              <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-sub)' }}>I Owe</div>
+              <div className="tnum" style={{ fontSize: 22, fontWeight: 600, color: 'var(--danger)', marginTop: 4 }}>
                 {formatCurrency(debtSummary.totalIOwe, currency)}
               </div>
             </div>
           </div>
 
-          <button className="btn-primary" style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }} onClick={() => openDebtModal()}>
-            <Plus size={16} /> Add Debt / Loan
-          </button>
-
-          {activeDebts.length === 0 && settledDebts.length === 0 && (
-            <div className="card" style={{ textAlign: 'center', padding: 24, color: 'var(--text-sub)', fontSize: 14 }}>
-              No debts tracked yet. Track money you lent or borrowed with partial payments and one-tap settle.
-            </div>
-          )}
-
-          {activeDebts.map((d) => {
-            const rem = debtRemaining(d);
-            const pct = d.totalAmount > 0 ? Math.min(100, (d.paidAmount / d.totalAmount) * 100) : 0;
-            const overdue = d.dueEpochDay != null && d.dueEpochDay < today;
-            return (
-              <div key={d.id} className="card">
-                <div className="between" style={{ marginBottom: 8 }}>
-                  <button className="row" style={{ gap: 10, textAlign: 'left' }} onClick={() => openDebtModal(d)}>
-                    <div className="cat-badge" style={{ background: argbToCss(d.colorHex, 0.18) }}>{d.emoji}</div>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 15 }}>{d.personName}</div>
-                      <div style={{ fontSize: 12, color: overdue ? 'var(--danger)' : 'var(--text-sub)' }}>
-                        {d.direction === 'OWED_TO_ME' ? 'Owed to you' : 'You owe'}
-                        {d.dueEpochDay != null ? ` · Due ${formatShortDate(d.dueEpochDay)}` : ''}
-                      </div>
-                    </div>
-                  </button>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="tnum" style={{ fontWeight: 700, fontSize: 16 }}>{formatCurrency(rem, currency)}</div>
-                    <div className="tnum" style={{ fontSize: 11, color: 'var(--text-sub)' }}>of {formatCurrency(d.totalAmount, currency)}</div>
-                  </div>
-                </div>
-                <div className="progress-track" style={{ marginBottom: 10 }}>
-                  <div className="progress-fill" style={{ width: `${pct}%`, background: d.direction === 'OWED_TO_ME' ? 'var(--income)' : 'var(--danger)' }} />
-                </div>
-                <div className="row" style={{ gap: 8 }}>
-                  <button
-                    className="btn-secondary"
-                    style={{ flex: 1, padding: '8px 10px', fontSize: 13 }}
-                    onClick={() => {
-                      setPayDebtModal(d);
-                      setPayAmt(String(rem));
-                      setPayLogTx(true);
-                      setPayAccId(accounts[0]?.id ? String(accounts[0].id) : '');
-                    }}
-                  >
-                    Record Payment
-                  </button>
-                  <button
-                    className="pill active"
-                    style={{ padding: '8px 12px' }}
-                    onClick={() => {
-                      recordDebtPayment(d, rem, true, accounts[0]?.id ?? null);
-                      showToast(`Settled ${d.personName}`);
-                    }}
-                  >
-                    <CheckCircle2 size={14} /> Settle
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-
-          {settledDebts.length > 0 && (
-            <>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-sub)', marginTop: 8 }}>Settled ({settledDebts.length})</div>
-              {settledDebts.map((d) => (
-                <div key={d.id} className="card between" style={{ opacity: 0.72 }}>
-                  <div className="row" style={{ gap: 10 }}>
-                    <span>{d.emoji}</span>
-                    <div>
-                      <div style={{ fontWeight: 600, textDecoration: 'line-through' }}>{d.personName}</div>
-                      <div className="tnum" style={{ fontSize: 12, color: 'var(--text-sub)' }}>{formatCurrency(d.totalAmount, currency)}</div>
-                    </div>
-                  </div>
-                  <div className="row" style={{ gap: 6 }}>
-                    <button className="pill" onClick={() => reopenDebt(d)} title="Reopen"><RotateCcw size={14} /></button>
-                    <button className="pill" style={{ color: 'var(--danger)' }} onClick={() => deleteDebt(d.id)} title="Delete"><Trash2 size={14} /></button>
-                  </div>
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* ================= ACCOUNTS ================= */}
-      {section === 'ACCOUNTS' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div className="card between">
-            <div>
-              <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>Total Balance</div>
-              <div className="tnum" style={{ fontSize: 28, fontWeight: 700, marginTop: 2 }}>{formatCurrency(totalBalance, currency)}</div>
-            </div>
-            {accounts.length >= 2 && (
-              <button
-                className="pill active"
-                style={{ padding: '9px 14px' }}
-                onClick={() => {
-                  setTrFrom(String(accounts[0].id));
-                  setTrTo(String(accounts[1].id));
-                  setTrAmt('');
-                  setTransferModal(true);
-                }}
-              >
-                <ArrowLeftRight size={14} /> Transfer
+          <div className="hscroll">
+            {([
+              { id: 'OWED_TO_ME', label: 'They Owe Me' },
+              { id: 'I_OWE', label: 'I Owe' },
+              { id: 'SETTLED', label: 'Settled' }
+            ] as { id: DebtFilter; label: string }[]).map((f) => (
+              <button key={f.id} className={`pill ${debtFilter === f.id ? 'active' : ''}`} style={{ flexShrink: 0 }} onClick={() => setDebtFilter(f.id)}>
+                {f.label}
               </button>
-            )}
+            ))}
           </div>
 
-          {accounts.map((a) => (
-            <button key={a.id} className="card between" style={{ textAlign: 'left' }} onClick={() => openAccModal(a)}>
-              <div className="row" style={{ gap: 12 }}>
-                <div className="cat-badge" style={{ background: argbToCss(a.colorHex, 0.2) }}>{a.type.emoji}</div>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 15 }}>
-                    {a.name} {a.lastDigits && <span style={{ color: 'var(--text-sub)', fontSize: 12 }}>••{a.lastDigits}</span>}
+          {filteredDebts.length === 0 ? (
+            <div className="dime-card" style={{ textAlign: 'center', padding: 28, color: 'var(--text-sub)', fontSize: 15 }}>
+              No entries here. Tap + to add a debt or loan.
+            </div>
+          ) : (
+            filteredDebts.map((d) => {
+              const rem = debtRemaining(d);
+              const pct = d.totalAmount > 0 ? Math.min(100, (d.paidAmount / d.totalAmount) * 100) : 0;
+              const overdue = !d.isSettled && d.dueEpochDay != null && d.dueEpochDay < today;
+              return (
+                <div key={d.id} className="dime-card">
+                  <div className="between" style={{ marginBottom: 10 }}>
+                    <button className="row" style={{ gap: 10, textAlign: 'left' }} onClick={() => openDebtModal(d)}>
+                      <div className="cat-icon" style={{ background: argbToCss(d.colorHex, 0.2) }}>{d.emoji}</div>
+                      <div>
+                        <div style={{ fontSize: 17, fontWeight: 600 }}>{d.personName}</div>
+                        <div style={{ fontSize: 13, color: overdue ? 'var(--danger)' : 'var(--text-sub)' }}>
+                          {d.note || (d.direction === 'OWED_TO_ME' ? 'Owed to you' : 'You owe')}
+                          {d.dueEpochDay != null ? ` · Due ${formatShortDate(d.dueEpochDay)}` : ''}
+                        </div>
+                      </div>
+                    </button>
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>{formatCurrency(d.isSettled ? d.totalAmount : rem, currency)}</div>
+                      {!d.isSettled && <div className="tnum" style={{ fontSize: 12, color: 'var(--text-sub)' }}>of {formatCurrency(d.totalAmount, currency)}</div>}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>{a.type.label}</div>
+                  {!d.isSettled ? (
+                    <>
+                      <div className="budget-meter" style={{ height: 7, marginBottom: 10 }}>
+                        <div className="budget-meter-fill" style={{ width: `${pct}%`, background: d.direction === 'OWED_TO_ME' ? 'var(--income)' : 'var(--danger)' }} />
+                      </div>
+                      <div className="row" style={{ gap: 8 }}>
+                        <button
+                          className="btn-secondary"
+                          style={{ flex: 1, padding: '8px 10px', fontSize: 14 }}
+                          onClick={() => { setPayDebtModal(d); setPayAmt(String(rem)); setPayLogTx(true); setPayAccId(accounts[0]?.id ? String(accounts[0].id) : ''); }}
+                        >
+                          Pay Partial
+                        </button>
+                        <button
+                          className="pill active"
+                          style={{ padding: '8px 14px' }}
+                          onClick={() => { recordDebtPayment(d, rem, true, accounts[0]?.id ?? null); showToast(`Settled ${d.personName}`); }}
+                        >
+                          <CheckCircle2 size={14} /> Settle
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                      <button className="pill" onClick={() => reopenDebt(d)}><RotateCcw size={14} /> Reopen</button>
+                      <button className="pill" style={{ color: 'var(--danger)' }} onClick={() => deleteDebt(d.id)}><Trash2 size={14} /></button>
+                    </div>
+                  )}
                 </div>
-              </div>
-              <div className="tnum" style={{ fontWeight: 700, fontSize: 17 }}>{formatCurrency(a.balance, currency)}</div>
-            </button>
-          ))}
-
-          <button className="btn-secondary" style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }} onClick={() => openAccModal()}>
-            <Plus size={16} /> Add Account
-          </button>
+              );
+            })
+          )}
         </div>
       )}
 
       {/* ================= GOALS ================= */}
       {section === 'GOALS' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          {goals.length === 0 && (
-            <div className="card" style={{ textAlign: 'center', padding: 24, color: 'var(--text-sub)', fontSize: 14 }}>
-              No savings goals yet. Create one to set money aside for trips, gadgets, or an emergency fund.
+        <div style={{ padding: '4px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {goals.length === 0 ? (
+            <div className="dime-card" style={{ textAlign: 'center', padding: 28, color: 'var(--text-sub)', fontSize: 15 }}>
+              No savings goals yet. Tap + to create one.
             </div>
-          )}
-
-          {goals.map((g) => {
-            const pct = g.targetAmount > 0 ? Math.min(100, (g.savedAmount / g.targetAmount) * 100) : 0;
-            const reached = g.savedAmount >= g.targetAmount - 0.005;
-            return (
-              <div key={g.id} className="card">
-                <div className="between" style={{ marginBottom: 8 }}>
-                  <button className="row" style={{ gap: 10, textAlign: 'left' }} onClick={() => openGoalModal(g)}>
-                    <div className="cat-badge" style={{ background: argbToCss(g.colorHex, 0.2) }}>{g.emoji}</div>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 15 }}>{g.name} {reached && '🎉'}</div>
-                      <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>
-                        {pct.toFixed(0)}% saved{g.dueEpochDay != null ? ` · Target ${formatShortDate(g.dueEpochDay)}` : ''}
+          ) : (
+            goals.map((g) => {
+              const pct = g.targetAmount > 0 ? Math.min(100, (g.savedAmount / g.targetAmount) * 100) : 0;
+              return (
+                <div key={g.id} className="dime-card">
+                  <div className="between" style={{ marginBottom: 10 }}>
+                    <button className="row" style={{ gap: 10, textAlign: 'left' }} onClick={() => openGoalModal(g)}>
+                      <div className="cat-icon" style={{ background: argbToCss(g.colorHex, 0.2) }}>{g.emoji}</div>
+                      <div>
+                        <div style={{ fontSize: 17, fontWeight: 600 }}>{g.name}</div>
+                        <div style={{ fontSize: 13, color: 'var(--text-sub)' }}>
+                          {pct.toFixed(0)}% saved{g.dueEpochDay != null ? ` · ${formatShortDate(g.dueEpochDay)}` : ''}
+                        </div>
                       </div>
+                    </button>
+                    <div style={{ textAlign: 'right' }}>
+                      <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>{formatCurrency(g.savedAmount, currency)}</div>
+                      <div className="tnum" style={{ fontSize: 12, color: 'var(--text-sub)' }}>of {formatCurrency(g.targetAmount, currency)}</div>
                     </div>
-                  </button>
-                  <div style={{ textAlign: 'right' }}>
-                    <div className="tnum" style={{ fontWeight: 700 }}>{formatCurrency(g.savedAmount, currency)}</div>
-                    <div className="tnum" style={{ fontSize: 11, color: 'var(--text-sub)' }}>of {formatCurrency(g.targetAmount, currency)}</div>
+                  </div>
+                  <div className="budget-meter" style={{ height: 8, marginBottom: 10 }}>
+                    <div className="budget-meter-fill" style={{ width: `${pct}%`, background: argbToCss(g.colorHex) }} />
+                  </div>
+                  <div className="row" style={{ gap: 8 }}>
+                    <button
+                      className="btn-secondary"
+                      style={{ flex: 1, padding: '8px 10px', fontSize: 14 }}
+                      onClick={() => { setGoalMoveModal(g); setGmDir('IN'); setGmAmt(''); setGmAccId(g.lastAccountId ? String(g.lastAccountId) : accounts[0]?.id ? String(accounts[0].id) : ''); }}
+                    >
+                      + Put In
+                    </button>
+                    <button
+                      className="btn-secondary"
+                      style={{ flex: 1, padding: '8px 10px', fontSize: 14 }}
+                      onClick={() => { setGoalMoveModal(g); setGmDir('OUT'); setGmAmt(''); setGmAccId(g.lastAccountId ? String(g.lastAccountId) : accounts[0]?.id ? String(accounts[0].id) : ''); }}
+                    >
+                      − Take Out
+                    </button>
                   </div>
                 </div>
-                <div className="progress-track" style={{ marginBottom: 10 }}>
-                  <div className="progress-fill" style={{ width: `${pct}%`, background: argbToCss(g.colorHex) }} />
-                </div>
-                <div className="row" style={{ gap: 8 }}>
-                  <button
-                    className="btn-secondary"
-                    style={{ flex: 1, padding: '8px 10px', fontSize: 13 }}
-                    onClick={() => {
-                      setGoalMoveModal(g);
-                      setGmDir('IN');
-                      setGmAmt('');
-                      setGmAccId(g.lastAccountId ? String(g.lastAccountId) : accounts[0]?.id ? String(accounts[0].id) : '');
-                    }}
-                  >
-                    + Put In
-                  </button>
-                  <button
-                    className="btn-secondary"
-                    style={{ flex: 1, padding: '8px 10px', fontSize: 13 }}
-                    onClick={() => {
-                      setGoalMoveModal(g);
-                      setGmDir('OUT');
-                      setGmAmt('');
-                      setGmAccId(g.lastAccountId ? String(g.lastAccountId) : accounts[0]?.id ? String(accounts[0].id) : '');
-                    }}
-                  >
-                    − Take Out
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
+        </div>
+      )}
 
-          <button className="btn-secondary" style={{ width: '100%', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 6 }} onClick={() => openGoalModal()}>
-            <Plus size={16} /> Add Savings Goal
-          </button>
+      {/* ---- Accounts Sheet ---- */}
+      {showAccountsSheet && (
+        <div className="sheet-backdrop" onClick={() => setShowAccountsSheet(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <div className="between" style={{ marginBottom: 14 }}>
+              <span style={{ fontSize: 20, fontWeight: 700 }}>Accounts</span>
+              <button className="glass-circle" style={{ width: 36, height: 36 }} onClick={() => setShowAccountsSheet(false)}><X size={16} /></button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
+              {accounts.map((a) => (
+                <button key={a.id} className="dime-card between" style={{ textAlign: 'left' }} onClick={() => openAccModal(a)}>
+                  <div className="row" style={{ gap: 10 }}>
+                    <div className="cat-icon" style={{ background: argbToCss(a.colorHex, 0.2) }}>{a.type.emoji}</div>
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{a.name} {a.lastDigits && `••${a.lastDigits}`}</div>
+                      <div style={{ fontSize: 13, color: 'var(--text-sub)' }}>{a.type.label}</div>
+                    </div>
+                  </div>
+                  <div className="row" style={{ gap: 6 }}>
+                    <span className="tnum" style={{ fontWeight: 600 }}>{formatCurrency(a.balance, currency)}</span>
+                    <ChevronRight size={15} color="var(--text-sub)" />
+                  </div>
+                </button>
+              ))}
+            </div>
+            <div className="row" style={{ gap: 10 }}>
+              <button className="btn-primary" style={{ flex: 1 }} onClick={() => openAccModal()}>+ Add Account</button>
+              {accounts.length >= 2 && (
+                <button
+                  className="btn-secondary"
+                  style={{ flex: 1 }}
+                  onClick={() => { setTrFrom(String(accounts[0].id)); setTrTo(String(accounts[1].id)); setTrAmt(''); setTransferModal(true); }}
+                >
+                  Transfer
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -597,15 +628,13 @@ export const PlanScreen: React.FC = () => {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 14 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>{budgetModal.id ? 'Edit Budget' : 'New Budget'}</span>
-              <button className="pill" onClick={() => setBudgetModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>{budgetModal.id ? 'Edit Budget' : 'New Budget'}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setBudgetModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <select className="input" value={bCatId} onChange={(e) => setBCatId(e.target.value)}>
-                <option value="">Overall Budget (All Categories)</option>
-                {expenseCategories.map((c) => (
-                  <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>
-                ))}
+                <option value="">Overall Budget</option>
+                {expenseCategories.map((c) => <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>)}
               </select>
               <input className="input tnum" type="number" inputMode="decimal" placeholder={`Limit (${currency.symbol})`} value={bLimit} onChange={(e) => setBLimit(e.target.value)} />
               <select className="input" value={bPeriod} onChange={(e) => setBPeriod(e.target.value as BudgetPeriod)}>
@@ -613,7 +642,7 @@ export const PlanScreen: React.FC = () => {
                 <option value="WEEKLY">Weekly</option>
                 <option value="MONTHLY">Monthly</option>
                 <option value="YEARLY">Yearly</option>
-                <option value="CUSTOM">Custom Date Range</option>
+                <option value="CUSTOM">Date Range</option>
               </select>
               {(bPeriod === 'MONTHLY' || bPeriod === 'WEEKLY') && (
                 <div className="row" style={{ gap: 8 }}>
@@ -621,15 +650,7 @@ export const PlanScreen: React.FC = () => {
                     <option value="STARTS_ON">Starts on</option>
                     <option value="ENDS_ON">Ends on</option>
                   </select>
-                  <input
-                    className="input tnum"
-                    type="number"
-                    min={1}
-                    max={bPeriod === 'WEEKLY' ? 7 : 31}
-                    value={bCycleDay}
-                    onChange={(e) => setBCycleDay(e.target.value)}
-                    placeholder={bPeriod === 'WEEKLY' ? '1=Mon..7=Sun' : 'Day (1-31)'}
-                  />
+                  <input className="input tnum" type="number" min={1} max={bPeriod === 'WEEKLY' ? 7 : 31} value={bCycleDay} onChange={(e) => setBCycleDay(e.target.value)} />
                 </div>
               )}
               {bPeriod === 'CUSTOM' && (
@@ -645,9 +666,7 @@ export const PlanScreen: React.FC = () => {
                 </select>
               )}
               <button className="btn-primary" onClick={submitBudget}>Save Budget</button>
-              {budgetModal.id && (
-                <button className="btn-danger" onClick={() => { deleteBudget(budgetModal.id!); setBudgetModal(null); }}>Delete Budget</button>
-              )}
+              {budgetModal.id && <button className="btn-danger" onClick={() => { deleteBudget(budgetModal.id!); setBudgetModal(null); }}>Delete Budget</button>}
             </div>
           </div>
         </div>
@@ -659,22 +678,20 @@ export const PlanScreen: React.FC = () => {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 14 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>{debtModal.id ? 'Edit Debt' : 'New Debt / Loan'}</span>
-              <button className="pill" onClick={() => setDebtModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>{debtModal.id ? 'Edit Debt' : 'New Debt'}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setDebtModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div className="seg-control">
-                <button className={`seg-btn ${dDir === 'OWED_TO_ME' ? 'active' : ''}`} onClick={() => setDDir('OWED_TO_ME')}>They Owe Me</button>
-                <button className={`seg-btn ${dDir === 'I_OWE' ? 'active' : ''}`} onClick={() => setDDir('I_OWE')}>I Owe</button>
+              <div className="glass-seg" style={{ width: '100%' }}>
+                <button className={`glass-seg-item ${dDir === 'OWED_TO_ME' ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => setDDir('OWED_TO_ME')}>They Owe Me</button>
+                <button className={`glass-seg-item ${dDir === 'I_OWE' ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => setDDir('I_OWE')}>I Owe</button>
               </div>
               <input className="input" placeholder="Person's name" value={dName} onChange={(e) => setDName(e.target.value)} />
               <input className="input tnum" type="number" inputMode="decimal" placeholder={`Total amount (${currency.symbol})`} value={dTotal} onChange={(e) => setDTotal(e.target.value)} />
-              {debtModal.id && (
-                <input className="input tnum" type="number" inputMode="decimal" placeholder={`Paid so far (${currency.symbol})`} value={dPaid} onChange={(e) => setDPaid(e.target.value)} />
-              )}
+              {debtModal.id && <input className="input tnum" type="number" inputMode="decimal" placeholder="Paid so far" value={dPaid} onChange={(e) => setDPaid(e.target.value)} />}
               <input className="input" placeholder="Note (optional)" value={dNote} onChange={(e) => setDNote(e.target.value)} />
               <div className="between">
-                <span style={{ fontSize: 13, color: 'var(--text-sub)', fontWeight: 600 }}>Due date (optional)</span>
+                <span style={{ fontSize: 14, color: 'var(--text-sub)', fontWeight: 600 }}>Due date</span>
                 <input className="input" type="date" style={{ width: 170 }} value={dDue} onChange={(e) => setDDue(e.target.value)} />
               </div>
               <div className="hscroll">
@@ -682,7 +699,7 @@ export const PlanScreen: React.FC = () => {
                   <button key={em} className={`pill ${dEmoji === em ? 'active' : ''}`} style={{ flexShrink: 0 }} onClick={() => setDEmoji(em)}>{em}</button>
                 ))}
               </div>
-              <label className="between" style={{ padding: '4px 0', fontSize: 14 }}>
+              <label className="between" style={{ fontSize: 15 }}>
                 <span>Also log in transactions</span>
                 <input type="checkbox" checked={dLogTx} onChange={(e) => setDLogTx(e.target.checked)} />
               </label>
@@ -693,26 +710,24 @@ export const PlanScreen: React.FC = () => {
                 </select>
               )}
               <button className="btn-primary" onClick={submitDebt}>Save</button>
-              {debtModal.id && (
-                <button className="btn-danger" onClick={() => { deleteDebt(debtModal.id!); setDebtModal(null); }}>Delete</button>
-              )}
+              {debtModal.id && <button className="btn-danger" onClick={() => { deleteDebt(debtModal.id!); setDebtModal(null); }}>Delete</button>}
             </div>
           </div>
         </div>
       )}
 
-      {/* ---- Record Debt Payment Modal ---- */}
+      {/* ---- Pay Debt Modal ---- */}
       {payDebtModal && (
         <div className="sheet-backdrop" onClick={() => setPayDebtModal(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 12 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>Payment · {payDebtModal.personName}</span>
-              <button className="pill" onClick={() => setPayDebtModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>Payment · {payDebtModal.personName}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setPayDebtModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <input className="input tnum" type="number" inputMode="decimal" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} placeholder="Payment amount" />
-              <label className="between" style={{ fontSize: 14 }}>
+              <input className="input tnum" type="number" inputMode="decimal" value={payAmt} onChange={(e) => setPayAmt(e.target.value)} />
+              <label className="between" style={{ fontSize: 15 }}>
                 <span>Log payment in transactions</span>
                 <input type="checkbox" checked={payLogTx} onChange={(e) => setPayLogTx(e.target.checked)} />
               </label>
@@ -745,12 +760,12 @@ export const PlanScreen: React.FC = () => {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 14 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>{accModal.id ? 'Edit Account' : 'New Account'}</span>
-              <button className="pill" onClick={() => setAccModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>{accModal.id ? 'Edit Account' : 'New Account'}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setAccModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <input className="input" placeholder="Account name (e.g. Cash, GCash, BPI)" value={aName} onChange={(e) => setAName(e.target.value)} />
-              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Current balance (${currency.symbol})`} value={aBal} onChange={(e) => setABal(e.target.value)} />
+              <input className="input" placeholder="Account name" value={aName} onChange={(e) => setAName(e.target.value)} />
+              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Balance (${currency.symbol})`} value={aBal} onChange={(e) => setABal(e.target.value)} />
               <select className="input" value={aSource} onChange={(e) => setASource(e.target.value as any)}>
                 {MONEY_SOURCES.map((m) => <option key={m.key} value={m.key}>{m.emoji} {m.label}</option>)}
               </select>
@@ -773,8 +788,8 @@ export const PlanScreen: React.FC = () => {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 14 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>Transfer Money</span>
-              <button className="pill" onClick={() => setTransferModal(false)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>Move Money</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setTransferModal(false)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <select className="input" value={trFrom} onChange={(e) => setTrFrom(e.target.value)}>
@@ -784,7 +799,7 @@ export const PlanScreen: React.FC = () => {
                 {accounts.map((a) => <option key={a.id} value={a.id}>To: {a.type.emoji} {a.name} ({formatCurrency(a.balance, currency)})</option>)}
               </select>
               <input className="input tnum" type="number" inputMode="decimal" placeholder={`Amount (${currency.symbol})`} value={trAmt} onChange={(e) => setTrAmt(e.target.value)} />
-              <button className="btn-primary" onClick={submitTransfer}>Move Money</button>
+              <button className="btn-primary" onClick={submitTransfer}>Transfer</button>
             </div>
           </div>
         </div>
@@ -796,19 +811,19 @@ export const PlanScreen: React.FC = () => {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 14 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>{goalModal.id ? 'Edit Goal' : 'New Savings Goal'}</span>
-              <button className="pill" onClick={() => setGoalModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>{goalModal.id ? 'Edit Goal' : 'New Goal'}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setGoalModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <input className="input" placeholder="Goal name (e.g. Japan Trip)" value={gName} onChange={(e) => setGName(e.target.value)} />
-              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Target amount (${currency.symbol})`} value={gTarget} onChange={(e) => setGTarget(e.target.value)} />
-              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Saved so far (${currency.symbol})`} value={gSaved} onChange={(e) => setGSaved(e.target.value)} />
+              <input className="input" placeholder="Goal name" value={gName} onChange={(e) => setGName(e.target.value)} />
+              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Target (${currency.symbol})`} value={gTarget} onChange={(e) => setGTarget(e.target.value)} />
+              <input className="input tnum" type="number" inputMode="decimal" placeholder={`Saved (${currency.symbol})`} value={gSaved} onChange={(e) => setGSaved(e.target.value)} />
               <div className="between">
-                <span style={{ fontSize: 13, color: 'var(--text-sub)', fontWeight: 600 }}>Target date (optional)</span>
+                <span style={{ fontSize: 14, color: 'var(--text-sub)', fontWeight: 600 }}>Target date</span>
                 <input className="input" type="date" style={{ width: 170 }} value={gDue} onChange={(e) => setGDue(e.target.value)} />
               </div>
               <div className="hscroll">
-                {['🎯', '✈️', '💻', '🏠', '🚗', '🎓', '💍', '🛡️', ...QUICK_EMOJIS.slice(0, 12)].map((em) => (
+                {['🎯', '✈️', '💻', '🏠', '🚗', '🎓', '💍', '🛡️', ...QUICK_EMOJIS.slice(0, 10)].map((em) => (
                   <button key={em} className={`pill ${gEmoji === em ? 'active' : ''}`} style={{ flexShrink: 0 }} onClick={() => setGEmoji(em)}>{em}</button>
                 ))}
               </div>
@@ -818,32 +833,26 @@ export const PlanScreen: React.FC = () => {
                 ))}
               </div>
               <button className="btn-primary" onClick={submitGoal}>Save Goal</button>
-              {goalModal.id && (
-                <button className="btn-danger" onClick={() => { deleteGoal(goalModal.id!, goalModal.lastAccountId ?? null); setGoalModal(null); }}>
-                  Delete Goal
-                </button>
-              )}
+              {goalModal.id && <button className="btn-danger" onClick={() => { deleteGoal(goalModal.id!, goalModal.lastAccountId ?? null); setGoalModal(null); }}>Delete Goal</button>}
             </div>
           </div>
         </div>
       )}
 
-      {/* ---- Move Goal Money Modal ---- */}
+      {/* ---- Goal Move Modal ---- */}
       {goalMoveModal && (
         <div className="sheet-backdrop" onClick={() => setGoalMoveModal(null)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <div className="sheet-handle" />
             <div className="between" style={{ marginBottom: 12 }}>
-              <span style={{ fontWeight: 700, fontSize: 18 }}>
-                {gmDir === 'IN' ? 'Put Into' : 'Take Out of'} {goalMoveModal.name}
-              </span>
-              <button className="pill" onClick={() => setGoalMoveModal(null)}><X size={16} /></button>
+              <span style={{ fontWeight: 700, fontSize: 19 }}>{gmDir === 'IN' ? 'Put Into' : 'Take Out of'} {goalMoveModal.name}</span>
+              <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setGoalMoveModal(null)}><X size={16} /></button>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <input className="input tnum" type="number" inputMode="decimal" placeholder={`Amount (${currency.symbol})`} value={gmAmt} onChange={(e) => setGmAmt(e.target.value)} />
               {accounts.length > 0 && (
                 <select className="input" value={gmAccId} onChange={(e) => setGmAccId(e.target.value)}>
-                  <option value="">Don't touch any account</option>
+                  <option value="">No account</option>
                   {accounts.map((a) => <option key={a.id} value={a.id}>{a.type.emoji} {a.name}</option>)}
                 </select>
               )}
@@ -854,7 +863,6 @@ export const PlanScreen: React.FC = () => {
                   if (!Number.isFinite(val) || val <= 0) return showToast('Enter a valid amount');
                   moveGoalMoney(goalMoveModal.id, gmDir === 'IN' ? val : -val, gmAccId ? Number(gmAccId) : null);
                   setGoalMoveModal(null);
-                  showToast(gmDir === 'IN' ? 'Added to goal' : 'Withdrawn from goal');
                 }}
               >
                 Confirm

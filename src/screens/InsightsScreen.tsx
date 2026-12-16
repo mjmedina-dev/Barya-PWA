@@ -1,13 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { argbToCss, TimePeriod, Transaction, TransactionType } from '../types';
+import { BarChart3, Calendar, Check, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { argbToCss, RepeatCycle, Transaction } from '../types';
 import {
   calculateCategoryBreakdown,
+  daysInMonth,
+  epochDayToYmd,
   filterByPeriod,
   formatCurrency,
   formatPeriodStepperTitle,
   formatShortDate,
-  isLoanEntry
+  isLoanEntry,
+  nextRecurringDate,
+  periodRange,
+  splitCurrency,
+  ymdToEpochDay
 } from '../analytics';
 import { useBarya } from '../store';
 
@@ -15,287 +21,509 @@ interface Props {
   onEdit: (tx: Transaction) => void;
 }
 
-const PERIODS: { value: TimePeriod; label: string }[] = [
-  { value: 'WEEK', label: 'Week' },
-  { value: 'MONTH', label: 'Month' },
-  { value: 'YEAR', label: 'Year' },
-  { value: 'ALL', label: 'All' }
-];
+type Frame = 'WEEK' | 'MONTH' | 'YEAR';
+type SheetRoute =
+  | { kind: 'ALL_CATEGORIES' }
+  | { kind: 'CATEGORY'; categoryId: number }
+  | { kind: 'LARGEST' }
+  | { kind: 'RECURRING' }
+  | { kind: 'BAR'; start: number; end: number; title: string };
+
+const DAYS_NARROW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const MONTHS_NARROW = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function monthlyCost(tx: Transaction): number {
+  const c: RepeatCycle = tx.repeatCycle;
+  if (c === 'DAILY') return (tx.amount * 365) / 12;
+  if (c === 'WEEKLY') return (tx.amount * 52) / 12;
+  if (c === 'MONTHLY') return tx.amount;
+  if (c === 'YEARLY') return tx.amount / 12;
+  return 0;
+}
 
 export const InsightsScreen: React.FC<Props> = ({ onEdit }) => {
   const { transactions, categoriesById, settings, currency, today } = useBarya();
-  const [period, setPeriod] = useState<TimePeriod>('MONTH');
+  const [frame, setFrame] = useState<Frame>('WEEK');
   const [offset, setOffset] = useState(0);
-  const [txType, setTxType] = useState<TransactionType>('EXPENSE');
-  const [selectedCatId, setSelectedCatId] = useState<number | null>(null);
+  const [showFrameMenu, setShowFrameMenu] = useState(false);
+  const [route, setRoute] = useState<SheetRoute | null>(null);
 
-  const periodTxs = useMemo(
-    () =>
-      filterByPeriod(transactions, period, today, settings.startWeekOnMonday, offset).filter(
-        (t) => t.dateEpochDay <= today && !isLoanEntry(t, categoriesById)
-      ),
-    [transactions, period, today, settings.startWeekOnMonday, offset, categoriesById]
+  const monday = settings.startWeekOnMonday;
+
+  const past = useMemo(
+    () => transactions.filter((t) => t.dateEpochDay <= today && !isLoanEntry(t, categoriesById)),
+    [transactions, today, categoriesById]
   );
 
-  const breakdown = useMemo(
-    () => calculateCategoryBreakdown(periodTxs, categoriesById, txType),
-    [periodTxs, categoriesById, txType]
+  const [start, end] = useMemo(
+    () => periodRange(frame, today, monday, offset) ?? [today, today],
+    [frame, today, monday, offset]
+  );
+  const [prevStart, prevEnd] = useMemo(
+    () => periodRange(frame, today, monday, offset - 1) ?? [today, today],
+    [frame, today, monday, offset]
   );
 
-  const totalSpent = useMemo(
-    () => periodTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0),
-    [periodTxs]
-  );
-  const totalIncome = useMemo(
-    () => periodTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0),
-    [periodTxs]
-  );
-  const activeTotal = txType === 'EXPENSE' ? totalSpent : totalIncome;
+  const isCurrent = today >= start && today <= end;
 
-  // Daily bar buckets (last up to 14 active days in period)
+  const current = useMemo(
+    () => past.filter((t) => t.dateEpochDay >= start && t.dateEpochDay <= end),
+    [past, start, end]
+  );
+  const previous = useMemo(
+    () => past.filter((t) => t.dateEpochDay >= prevStart && t.dateEpochDay <= prevEnd),
+    [past, prevStart, prevEnd]
+  );
+
+  const expenses = useMemo(() => current.filter((t) => t.type === 'EXPENSE'), [current]);
+  const spent = useMemo(() => expenses.reduce((s, t) => s + t.amount, 0), [expenses]);
+  const income = useMemo(() => current.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0), [current]);
+  const prevSpent = useMemo(() => previous.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + t.amount, 0), [previous]);
+
+  // Bars: 7 days for Week, days of month for Month, 12 months for Year
   const bars = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const tx of periodTxs) {
-      if (tx.type !== txType) continue;
-      map.set(tx.dateEpochDay, (map.get(tx.dateEpochDay) ?? 0) + tx.amount);
+    const byDay = new Map<number, number>();
+    for (const tx of expenses) byDay.set(tx.dateEpochDay, (byDay.get(tx.dateEpochDay) ?? 0) + tx.amount);
+
+    const out: { start: number; end: number; label: string; value: number; isCurrent: boolean }[] = [];
+    if (frame === 'YEAR') {
+      const y = epochDayToYmd(start).year;
+      for (let m = 1; m <= 12; m++) {
+        const s = ymdToEpochDay(y, m, 1);
+        const e = ymdToEpochDay(y, m, daysInMonth(y, m));
+        let sum = 0;
+        for (let d = s; d <= e; d++) sum += byDay.get(d) ?? 0;
+        out.push({ start: s, end: e, label: MONTHS_NARROW[m - 1], value: sum, isCurrent: today >= s && today <= e });
+      }
+    } else {
+      let idx = 0;
+      for (let d = start; d <= end; d++, idx++) {
+        const ymd = epochDayToYmd(d);
+        const label = frame === 'WEEK' ? DAYS_NARROW[ymd.dow] : idx % 7 === 0 ? String(ymd.day) : '';
+        out.push({ start: d, end: d, label, value: byDay.get(d) ?? 0, isCurrent: d === today });
+      }
     }
-    const entries = Array.from(map.entries()).sort((a, b) => a[0] - b[0]).slice(-14);
-    const maxVal = Math.max(1, ...entries.map((e) => e[1]));
-    return entries.map(([day, val]) => ({ day, val, pct: (val / maxVal) * 100 }));
-  }, [periodTxs, txType]);
+    return out;
+  }, [expenses, frame, start, end, today]);
 
-  const drilldownTxs = useMemo(() => {
-    if (selectedCatId == null) return [];
-    return periodTxs
-      .filter((t) => t.type === txType && t.categoryId === selectedCatId)
-      .sort((a, b) => b.dateEpochDay - a.dateEpochDay || b.createdAtMillis - a.createdAtMillis);
-  }, [periodTxs, txType, selectedCatId]);
+  const maxBar = Math.max(1, ...bars.map((b) => b.value));
+  const elapsedUnits = Math.max(1, frame === 'YEAR' ? epochDayToYmd(Math.min(end, today)).month : Math.min(end, today) - start + 1);
+  const average = spent / elapsedUnits;
 
-  const title = formatPeriodStepperTitle(period, today, settings.startWeekOnMonday, offset);
+  const breakdown = useMemo(() => calculateCategoryBreakdown(current, categoriesById, 'EXPENSE'), [current, categoriesById]);
+  const largest = useMemo(() => [...expenses].sort((a, b) => b.amount - a.amount), [expenses]);
+  const recurring = useMemo(() => {
+    return transactions
+      .filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null && t.type === 'EXPENSE')
+      .map((tx) => ({ tx, next: nextRecurringDate(tx, today) ?? tx.dateEpochDay }))
+      .sort((a, b) => a.next - b.next || b.tx.amount - a.tx.amount);
+  }, [transactions, today]);
 
-  // SVG Donut math
-  const r = 64;
-  const circ = 2 * Math.PI * r;
-  let cumulative = 0;
+  const spentChangePct = useMemo(() => {
+    if (prevSpent <= 0.005 || spent <= 0.005) return null;
+    const pct = Math.round(((spent - prevSpent) / prevSpent) * 100);
+    return pct === 0 ? null : pct;
+  }, [spent, prevSpent]);
+
+  const title = formatPeriodStepperTitle(frame, today, monday, offset);
+  const spentParts = splitCurrency(spent, currency);
+  const incomeParts = splitCurrency(income, currency);
+  const net = income - spent;
+  const netParts = splitCurrency(Math.abs(net), currency);
+  const perMonthRecurring = recurring.reduce((s, r) => s + monthlyCost(r.tx), 0);
+  const recParts = splitCurrency(perMonthRecurring, currency);
+
+  const sheetTransactions = useMemo(() => {
+    if (!route) return [];
+    if (route.kind === 'CATEGORY') return expenses.filter((t) => t.categoryId === route.categoryId).sort((a, b) => b.dateEpochDay - a.dateEpochDay);
+    if (route.kind === 'LARGEST') return largest;
+    if (route.kind === 'BAR') return expenses.filter((t) => t.dateEpochDay >= route.start && t.dateEpochDay <= route.end).sort((a, b) => b.amount - a.amount);
+    return [];
+  }, [route, expenses, largest]);
 
   return (
-    <div className="page">
-      <h1 style={{ margin: '0 0 14px', fontSize: 26, letterSpacing: -0.5 }}>Insights</h1>
-
-      {/* Period Picker */}
-      <div className="seg-control" style={{ marginBottom: 12 }}>
-        {PERIODS.map((p) => (
-          <button
-            key={p.value}
-            className={`seg-btn ${period === p.value ? 'active' : ''}`}
-            onClick={() => { setPeriod(p.value); setOffset(0); }}
-          >
-            {p.label}
-          </button>
-        ))}
+    <div style={{ minHeight: '100dvh', paddingBottom: 168 }}>
+      {/* Exact Dime Header Fade */}
+      <div className="header-fade">
+        <div style={{ fontSize: 28, fontWeight: 600, letterSpacing: -0.5 }}>Insights</div>
       </div>
 
-      {/* Period Stepper */}
-      <div className="between" style={{ marginBottom: 14 }}>
-        <button
-          className="pill"
-          disabled={period === 'ALL'}
-          style={{ opacity: period === 'ALL' ? 0.35 : 1 }}
-          onClick={() => setOffset((o) => o - 1)}
-          aria-label="Previous period"
-        >
-          <ChevronLeft size={16} />
-        </button>
-        <div style={{ fontWeight: 700, fontSize: 16 }}>{title}</div>
-        <button
-          className="pill"
-          disabled={period === 'ALL' || offset >= 0}
-          style={{ opacity: period === 'ALL' || offset >= 0 ? 0.35 : 1 }}
-          onClick={() => setOffset((o) => Math.min(0, o + 1))}
-          aria-label="Next period"
-        >
-          <ChevronRight size={16} />
-        </button>
-      </div>
-
-      {/* Summary Cards */}
-      {settings.incomeTracking && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-          <button
-            className="card"
-            onClick={() => setTxType('EXPENSE')}
-            style={{
-              textAlign: 'left',
-              borderColor: txType === 'EXPENSE' ? 'var(--accent)' : 'var(--outline)'
-            }}
-          >
-            <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>Spent</div>
-            <div className="tnum" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-              {formatCurrency(totalSpent, currency)}
-            </div>
-          </button>
-          <button
-            className="card"
-            onClick={() => setTxType('INCOME')}
-            style={{
-              textAlign: 'left',
-              borderColor: txType === 'INCOME' ? 'var(--income)' : 'var(--outline)'
-            }}
-          >
-            <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600 }}>Earned</div>
-            <div className="tnum" style={{ fontSize: 20, fontWeight: 700, marginTop: 4, color: 'var(--income)' }}>
-              {formatCurrency(totalIncome, currency)}
-            </div>
-          </button>
+      {past.length === 0 ? (
+        <div style={{ minHeight: '64dvh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-sub)' }}>
+          <BarChart3 size={44} strokeWidth={1.6} />
+          <div style={{ fontSize: 19, fontWeight: 600 }}>No insights yet</div>
         </div>
-      )}
-
-      {/* Donut Chart Card */}
-      <div className="card" style={{ marginBottom: 14, textAlign: 'center' }}>
-        {breakdown.length === 0 ? (
-          <div style={{ padding: '24px 0', color: 'var(--text-sub)', fontSize: 14 }}>
-            No {txType === 'EXPENSE' ? 'expenses' : 'income'} recorded for this period.
-          </div>
-        ) : (
-          <>
-            <div style={{ position: 'relative', width: 170, height: 170, margin: '6px auto 12px' }}>
-              <svg width="170" height="170" viewBox="0 0 170 170" style={{ transform: 'rotate(-90deg)' }}>
-                <circle cx="85" cy="85" r={r} fill="none" stroke="var(--bg-secondary)" strokeWidth="20" />
-                {breakdown.map((item) => {
-                  const len = (item.percentage / 100) * circ;
-                  const dashOffset = -cumulative;
-                  cumulative += len;
-                  return (
-                    <circle
-                      key={item.category.id}
-                      cx="85"
-                      cy="85"
-                      r={r}
-                      fill="none"
-                      stroke={argbToCss(item.category.colorHex)}
-                      strokeWidth="20"
-                      strokeDasharray={`${Math.max(2, len - 2)} ${circ}`}
-                      strokeDashoffset={dashOffset}
-                      style={{ transition: settings.animatedCharts ? 'all 0.35s ease' : 'none', cursor: 'pointer' }}
-                      onClick={() => setSelectedCatId(item.category.id)}
-                    />
-                  );
-                })}
-              </svg>
-              <div
-                style={{
-                  position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column',
-                  alignItems: 'center', justifyContent: 'center', pointerEvents: 'none'
-                }}
-              >
-                <div style={{ fontSize: 11, color: 'var(--text-sub)', fontWeight: 600 }}>
-                  {txType === 'EXPENSE' ? 'Total Spent' : 'Total Earned'}
-                </div>
-                <div className="tnum" style={{ fontSize: 19, fontWeight: 700 }}>
-                  {formatCurrency(activeTotal, currency)}
-                </div>
-              </div>
+      ) : (
+        <div style={{ padding: '4px 16px 0', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {/* 1. Dime Spent + Bar Chart Card */}
+          <div className="dime-card">
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)' }}>Spent</div>
+            <div className="dual-amount" style={{ fontSize: 34, fontWeight: 600, marginTop: 4 }}>
+              <span className="dual-prefix">{spentParts.prefix}</span>
+              <span>{spentParts.digits}</span>
             </div>
-
-            {/* Trend Bar Chart */}
-            {bars.length > 1 && (
-              <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--outline)' }}>
-                <div style={{ fontSize: 12, color: 'var(--text-sub)', fontWeight: 600, textAlign: 'left', marginBottom: 8 }}>
-                  Daily Trend
-                </div>
-                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 5, height: 64 }}>
-                  {bars.map((b) => (
-                    <div key={b.day} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4, height: '100%', justifyContent: 'flex-end' }}>
-                      <div
-                        style={{
-                          width: '100%',
-                          maxWidth: 18,
-                          height: `${Math.max(10, b.pct)}%`,
-                          borderRadius: 6,
-                          background: txType === 'INCOME' ? 'var(--income)' : 'var(--accent)',
-                          opacity: 0.85,
-                          transition: settings.animatedCharts ? 'height 0.3s ease' : 'none'
-                        }}
-                        title={`${formatShortDate(b.day)}: ${formatCurrency(b.val, currency)}`}
-                      />
-                    </div>
-                  ))}
-                </div>
+            {spentChangePct != null && (
+              <div style={{ fontSize: 14, fontWeight: 500, marginTop: 2, color: spentChangePct > 0 ? 'var(--danger)' : 'var(--income)' }}>
+                {spentChangePct > 0 ? `↑ ${spentChangePct}%` : `↓ ${Math.abs(spentChangePct)}%`} vs last {frame.toLowerCase()}
               </div>
             )}
-          </>
-        )}
-      </div>
 
-      {/* Category Breakdown List */}
-      {breakdown.length > 0 && (
-        <div className="card" style={{ padding: '6px 14px' }}>
-          {breakdown.map((item, idx) => (
-            <button
-              key={item.category.id}
-              onClick={() => setSelectedCatId(item.category.id)}
-              style={{
-                width: '100%',
-                padding: '12px 0',
-                textAlign: 'left',
-                borderTop: idx > 0 ? '1px solid var(--outline)' : 'none'
-              }}
-            >
-              <div className="between" style={{ marginBottom: 6 }}>
-                <div className="row" style={{ gap: 10 }}>
-                  <div className="cat-badge" style={{ width: 34, height: 34, fontSize: 16, background: argbToCss(item.category.colorHex, 0.18) }}>
+            {/* Vertical Bar Chart with dashed average line */}
+            <div style={{ marginTop: 18, position: 'relative' }}>
+              {spent <= 0.005 ? (
+                <div style={{ height: 110, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-sub)', fontSize: 14 }}>
+                  {isCurrent ? 'Nothing spent yet' : 'No spending in this period'}
+                </div>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      position: 'relative',
+                      height: 116,
+                      display: 'flex',
+                      alignItems: 'flex-end',
+                      gap: frame === 'MONTH' ? 2 : 6
+                    }}
+                  >
+                    {/* Dashed average line */}
+                    {average > 0 && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          bottom: `${Math.min(96, (average / maxBar) * 100)}%`,
+                          borderTop: '1.5px dashed var(--text-sub)',
+                          opacity: 0.45,
+                          pointerEvents: 'none'
+                        }}
+                      />
+                    )}
+
+                    {bars.map((b) => {
+                      const hPct = b.value > 0 ? Math.max(6, (b.value / maxBar) * 100) : 3;
+                      return (
+                        <button
+                          key={b.start}
+                          onClick={() => {
+                            if (b.value > 0) {
+                              const heading =
+                                b.start === b.end
+                                  ? formatShortDate(b.start)
+                                  : MONTHS_SHORT[epochDayToYmd(b.start).month - 1];
+                              setRoute({ kind: 'BAR', start: b.start, end: b.end, title: heading });
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            height: '100%',
+                            display: 'flex',
+                            alignItems: 'flex-end',
+                            justifyContent: 'center'
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: '100%',
+                              maxWidth: frame === 'WEEK' ? 26 : 16,
+                              height: `${hPct}%`,
+                              borderRadius: 6,
+                              background: b.value > 0 ? (b.isCurrent ? 'var(--dark-bg)' : 'var(--text-sub)') : 'var(--bg-secondary)',
+                              opacity: b.value > 0 ? (b.isCurrent ? 1 : 0.55) : 0.7,
+                              transition: settings.animatedCharts ? 'height 0.3s ease' : 'none'
+                            }}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Labels */}
+                  <div style={{ display: 'flex', gap: frame === 'MONTH' ? 2 : 6, marginTop: 6 }}>
+                    {bars.map((b) => (
+                      <div key={`l-${b.start}`} style={{ flex: 1, textAlign: 'center', fontSize: 11, fontWeight: 600, color: b.isCurrent ? 'var(--text)' : 'var(--text-sub)' }}>
+                        {b.label}
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-sub)', marginTop: 6 }}>
+                    Avg {formatCurrency(average, currency)}/{frame === 'YEAR' ? 'month' : 'day'}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Dime Cash Flow Card */}
+          {settings.incomeTracking && income > 0 && (
+            <div className="dime-card">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)', marginBottom: 4 }}>Income</div>
+                  <div className="dual-amount" style={{ fontSize: 24, fontWeight: 600, color: 'var(--income)' }}>
+                    <span className="dual-prefix">{incomeParts.prefix}</span>
+                    <span>{incomeParts.digits}</span>
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)', marginBottom: 4 }}>Net</div>
+                  <div className="dual-amount" style={{ fontSize: 24, fontWeight: 600, color: net >= 0 ? 'var(--income)' : 'var(--danger)' }}>
+                    <span className="dual-prefix">{net < 0 ? '−' : '+'}{netParts.prefix}</span>
+                    <span>{netParts.digits}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 3. Dime Top Categories Card with ShareBar */}
+          {breakdown.length > 0 && (
+            <div className="dime-card" style={{ padding: '16px 10px 10px' }}>
+              <button style={{ width: '100%', textAlign: 'left', padding: '0 6px 12px' }} onClick={() => setRoute({ kind: 'ALL_CATEGORIES' })}>
+                <div className="between" style={{ marginBottom: 12 }}>
+                  <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)' }}>Top Categories</span>
+                  <ChevronRight size={16} color="var(--text-sub)" />
+                </div>
+                {/* Exact Dime Horizontal ShareBar */}
+                <div style={{ display: 'flex', gap: 3, height: 12, borderRadius: 99, overflow: 'hidden' }}>
+                  {breakdown.map((item) => (
+                    <div
+                      key={item.category.id}
+                      style={{
+                        width: `${Math.max(2, item.percentage)}%`,
+                        background: argbToCss(item.category.colorHex),
+                        borderRadius: 4
+                      }}
+                    />
+                  ))}
+                </div>
+              </button>
+
+              {breakdown.slice(0, 3).map((item) => (
+                <button
+                  key={item.category.id}
+                  className="tx-row"
+                  onClick={() => setRoute({ kind: 'CATEGORY', categoryId: item.category.id })}
+                >
+                  <div className="cat-icon" style={{ background: argbToCss(item.category.colorHex, 0.2) }}>
                     {item.category.emoji}
                   </div>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 15 }}>{item.category.name}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>
-                      {item.transactionCount} {item.transactionCount === 1 ? 'entry' : 'entries'} · {item.percentage.toFixed(1)}%
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 17, fontWeight: 500 }}>{item.category.name}</div>
+                    <div style={{ fontSize: 14, fontWeight: 500, color: 'var(--text-sub)' }}>
+                      {item.percentage.toFixed(0)}% · {item.transactionCount} {item.transactionCount === 1 ? 'log' : 'logs'}
                     </div>
                   </div>
-                </div>
-                <div className="tnum" style={{ fontWeight: 700, fontSize: 15 }}>
-                  {formatCurrency(item.totalAmount, currency)}
-                </div>
-              </div>
-              <div className="progress-track" style={{ height: 5 }}>
-                <div
-                  className="progress-fill"
-                  style={{ width: `${Math.min(100, item.percentage)}%`, background: argbToCss(item.category.colorHex) }}
-                />
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {/* Category Drilldown Sheet */}
-      {selectedCatId != null && (
-        <div className="sheet-backdrop" onClick={() => setSelectedCatId(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <div className="sheet-handle" />
-            <div className="between" style={{ marginBottom: 14 }}>
-              <div className="row" style={{ gap: 8, fontWeight: 700, fontSize: 18 }}>
-                <span>{categoriesById.get(selectedCatId)?.emoji ?? '📌'}</span>
-                <span>{categoriesById.get(selectedCatId)?.name ?? 'Category'}</span>
-              </div>
-              <button className="pill" onClick={() => setSelectedCatId(null)}><X size={16} /></button>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {drilldownTxs.map((tx) => (
-                <button
-                  key={tx.id}
-                  className="card between"
-                  style={{ padding: '12px 14px', textAlign: 'left' }}
-                  onClick={() => { setSelectedCatId(null); onEdit(tx); }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 15 }}>{tx.note || categoriesById.get(tx.categoryId)?.name}</div>
-                    <div style={{ fontSize: 12, color: 'var(--text-sub)' }}>{formatShortDate(tx.dateEpochDay)}</div>
+                  <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>
+                    {formatCurrency(item.totalAmount, currency)}
                   </div>
-                  <div className="tnum" style={{ fontWeight: 700 }}>{formatCurrency(tx.amount, currency)}</div>
                 </button>
               ))}
             </div>
+          )}
+
+          {/* 4. Dime Largest Expenses Card */}
+          {largest.length > 0 && (
+            <div className="dime-card" style={{ padding: '16px 10px 10px' }}>
+              <button className="between" style={{ width: '100%', padding: '0 6px 10px' }} onClick={() => setRoute({ kind: 'LARGEST' })}>
+                <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)' }}>Largest Expenses</span>
+                <ChevronRight size={16} color="var(--text-sub)" />
+              </button>
+              {largest.slice(0, 3).map((tx) => {
+                const cat = categoriesById.get(tx.categoryId);
+                return (
+                  <button key={tx.id} className="tx-row" onClick={() => onEdit(tx)}>
+                    <div className="cat-icon" style={{ background: argbToCss(cat?.colorHex ?? 0xFF279AF4, 0.2) }}>
+                      {cat?.emoji ?? '📌'}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 17, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {tx.note || cat?.name}
+                      </div>
+                      <div style={{ fontSize: 14, color: 'var(--text-sub)' }}>{formatShortDate(tx.dateEpochDay)}</div>
+                    </div>
+                    <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>
+                      {formatCurrency(tx.amount, currency)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 5. Dime Recurring Card */}
+          {isCurrent && recurring.length > 0 && (
+            <div className="dime-card" style={{ padding: '16px 10px 10px' }}>
+              <button style={{ width: '100%', textAlign: 'left', padding: '0 6px 10px' }} onClick={() => setRoute({ kind: 'RECURRING' })}>
+                <div className="between" style={{ marginBottom: 4 }}>
+                  <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-sub)' }}>Recurring</span>
+                  <span className="tnum" style={{ fontSize: 14, color: 'var(--text-sub)' }}>{formatCurrency(perMonthRecurring * 12, currency)}/year</span>
+                </div>
+                <div className="row" style={{ alignItems: 'baseline', gap: 3 }}>
+                  <div className="dual-amount" style={{ fontSize: 22, fontWeight: 600 }}>
+                    <span className="dual-prefix">{recParts.prefix}</span>
+                    <span>{recParts.digits}</span>
+                  </div>
+                  <span style={{ fontSize: 16, color: 'var(--text-sub)' }}>/month</span>
+                </div>
+              </button>
+              {recurring.slice(0, 3).map(({ tx, next }) => {
+                const cat = categoriesById.get(tx.categoryId);
+                return (
+                  <button key={tx.id} className="tx-row" onClick={() => onEdit(tx)}>
+                    <div className="cat-icon" style={{ background: argbToCss(cat?.colorHex ?? 0xFF279AF4, 0.2) }}>
+                      {cat?.emoji ?? '📌'}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ fontSize: 17, fontWeight: 500 }}>{tx.note || cat?.name}</div>
+                      <div style={{ fontSize: 14, color: 'var(--text-sub)' }}>Next {formatShortDate(next)}</div>
+                    </div>
+                    <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>
+                      {formatCurrency(tx.amount, currency)}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Exact Dime Floating Date Bar above the Tab Bar */}
+      {past.length > 0 && (
+        <div
+          style={{
+            position: 'fixed',
+            left: 0,
+            right: 0,
+            bottom: 'calc(84px + env(safe-area-inset-bottom, 0px))',
+            zIndex: 35,
+            display: 'flex',
+            justifyContent: 'center',
+            pointerEvents: 'none'
+          }}
+        >
+          <div className="row" style={{ gap: 8, pointerEvents: 'auto' }}>
+            <div style={{ position: 'relative' }}>
+              <button className="glass-circle" onClick={() => setShowFrameMenu((v) => !v)} aria-label="Time frame">
+                <Calendar size={19} />
+              </button>
+              {showFrameMenu && (
+                <>
+                  <div className="popover-backdrop" onClick={() => setShowFrameMenu(false)} />
+                  <div className="popover-menu" style={{ left: 0, bottom: 52 }}>
+                    {(['WEEK', 'MONTH', 'YEAR'] as Frame[]).map((f) => (
+                      <button
+                        key={f}
+                        className="popover-row"
+                        onClick={() => { setFrame(f); setOffset(0); setShowFrameMenu(false); }}
+                      >
+                        <span>{f[0] + f.slice(1).toLowerCase()}</span>
+                        {frame === f && <Check size={16} />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="glass-capsule" style={{ height: 44, padding: '0 6px', gap: 6 }}>
+              <button style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center' }} onClick={() => setOffset((o) => o - 1)} aria-label="Previous">
+                <ChevronLeft size={18} />
+              </button>
+              <span className="tnum" style={{ minWidth: 138, textAlign: 'center', fontSize: 16, fontWeight: 600 }}>
+                {title}
+              </span>
+              <button
+                style={{ width: 32, height: 32, display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: offset >= 0 ? 0.3 : 1 }}
+                disabled={offset >= 0}
+                onClick={() => setOffset((o) => Math.min(0, o + 1))}
+                aria-label="Next"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Drill-Down Sheet */}
+      {route && (
+        <div className="sheet-backdrop" onClick={() => setRoute(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <div className="between" style={{ marginBottom: 14 }}>
+              <span style={{ fontSize: 20, fontWeight: 700 }}>
+                {route.kind === 'ALL_CATEGORIES'
+                  ? 'Categories'
+                  : route.kind === 'CATEGORY'
+                    ? categoriesById.get(route.categoryId)?.name ?? 'Category'
+                    : route.kind === 'LARGEST'
+                      ? 'Largest Expenses'
+                      : route.kind === 'RECURRING'
+                        ? 'Recurring'
+                        : route.title}
+              </span>
+              <button className="glass-circle" style={{ width: 36, height: 36 }} onClick={() => setRoute(null)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            {route.kind === 'ALL_CATEGORIES' && (
+              <div>
+                {breakdown.map((item) => (
+                  <button
+                    key={item.category.id}
+                    className="tx-row"
+                    onClick={() => setRoute({ kind: 'CATEGORY', categoryId: item.category.id })}
+                  >
+                    <div className="cat-icon" style={{ background: argbToCss(item.category.colorHex, 0.2) }}>{item.category.emoji}</div>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ fontSize: 17, fontWeight: 500 }}>{item.category.name}</div>
+                      <div style={{ fontSize: 14, color: 'var(--text-sub)' }}>{item.percentage.toFixed(1)}%</div>
+                    </div>
+                    <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>{formatCurrency(item.totalAmount, currency)}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {route.kind === 'RECURRING' && (
+              <div>
+                {recurring.map(({ tx, next }) => {
+                  const cat = categoriesById.get(tx.categoryId);
+                  return (
+                    <button key={tx.id} className="tx-row" onClick={() => { setRoute(null); onEdit(tx); }}>
+                      <div className="cat-icon" style={{ background: argbToCss(cat?.colorHex ?? 0xFF279AF4, 0.2) }}>{cat?.emoji ?? '📌'}</div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 17, fontWeight: 500 }}>{tx.note || cat?.name}</div>
+                        <div style={{ fontSize: 14, color: 'var(--text-sub)' }}>Next {formatShortDate(next)}</div>
+                      </div>
+                      <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>{formatCurrency(tx.amount, currency)}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {(route.kind === 'CATEGORY' || route.kind === 'LARGEST' || route.kind === 'BAR') && (
+              <div>
+                {sheetTransactions.map((tx) => {
+                  const cat = categoriesById.get(tx.categoryId);
+                  return (
+                    <button key={tx.id} className="tx-row" onClick={() => { setRoute(null); onEdit(tx); }}>
+                      <div className="cat-icon" style={{ background: argbToCss(cat?.colorHex ?? 0xFF279AF4, 0.2) }}>{cat?.emoji ?? '📌'}</div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontSize: 17, fontWeight: 500 }}>{tx.note || cat?.name}</div>
+                        <div style={{ fontSize: 14, color: 'var(--text-sub)' }}>{formatShortDate(tx.dateEpochDay)}</div>
+                      </div>
+                      <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>{formatCurrency(tx.amount, currency)}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
