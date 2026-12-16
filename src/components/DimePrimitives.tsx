@@ -1027,7 +1027,8 @@ function useGroupedInput(value: string, onChange: (next: string) => void, allowN
   return {
     ref,
     value: groupThousands(value),
-    inputMode: (allowNegative ? 'text' : 'decimal') as 'text' | 'decimal',
+    // iPhone's number pad has no minus key; AmountField offers a button for it instead.
+    inputMode: 'decimal' as const,
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
       const at = e.target.selectionStart ?? e.target.value.length;
       let raw = e.target.value;
@@ -1079,6 +1080,16 @@ export const AmountField: React.FC<{
           />
         </span>
       </span>
+      {allowNegative && (
+        <button
+          type="button"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => onChange(value.startsWith('-') ? value.slice(1) : `-${value}`)}
+          style={{ minHeight: 44, padding: '0 16px', fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}
+        >
+          {value.startsWith('-') ? 'Make Positive' : 'Make Negative'}
+        </button>
+      )}
       {error && <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--alert-red)', textAlign: 'center' }}>{error}</span>}
     </label>
   );

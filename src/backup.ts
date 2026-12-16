@@ -259,5 +259,10 @@ export function decodeBackup(text: string): BackupSnapshot {
       }
     : undefined;
 
+  // One broken number would spread through every total it touches.
+  for (const row of [categories, transactions, budgets, debts, accounts, goals, transfers, goalMoves].flatMap((l): object[] => l ?? [])) {
+    if (Object.values(row).some((v) => typeof v === 'number' && !Number.isFinite(v))) throw new Error('Backup has a damaged number in it');
+  }
+
   return { categories, transactions, budgets, debts, settings, accounts, goals, transfers, goalMoves };
 }

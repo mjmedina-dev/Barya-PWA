@@ -26,6 +26,7 @@ export interface PersistedState {
   nextId: number;
   lastBackupAt: number;
   hasCompletedWelcome: boolean;
+  savedAt?: number;
 }
 
 const DB_NAME = 'barya_pwa_db';
@@ -92,42 +93,38 @@ function ensureDebtCategories(state: PersistedState): PersistedState {
 
 export async function loadPersistedState(): Promise<PersistedState> {
   // Request persistent storage so iOS Safari / browsers won't evict offline data
-  try {
-    if (navigator.storage?.persist) await navigator.storage.persist();
-  } catch { /* ignore */ }
+  navigator.storage?.persist?.().catch(() => undefined);
 
+  const usable = (s: PersistedState | null | undefined) => (s && Array.isArray(s.categories) && s.categories.length > 0 ? s : null);
+  let main: PersistedState | null = null;
+  let copy: PersistedState | null = null;
   try {
     const db = await openDb();
-    const saved = await new Promise<PersistedState | undefined>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(STATE_KEY);
+    main = usable(await new Promise<PersistedState | undefined>((resolve, reject) => {
+      const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).get(STATE_KEY);
       req.onsuccess = () => resolve(req.result as PersistedState | undefined);
       req.onerror = () => reject(req.error);
-    });
-    if (saved && Array.isArray(saved.categories) && saved.categories.length > 0) {
-      return ensureDebtCategories(saved);
-    }
-  } catch {
-    // Fallback to localStorage
-  }
-
+    }));
+  } catch { /* the localStorage copy is still there */ }
   try {
-    const raw = localStorage.getItem(LS_FALLBACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as PersistedState;
-      if (parsed && Array.isArray(parsed.categories) && parsed.categories.length > 0) {
-        return ensureDebtCategories(parsed);
-      }
-    }
+    copy = usable(JSON.parse(localStorage.getItem(LS_FALLBACK_KEY) ?? 'null'));
   } catch { /* ignore */ }
+
+  // Closing the app right after a change can cut off the database write, but not the copy.
+  const newest = main && copy ? ((copy.savedAt ?? 0) > (main.savedAt ?? 0) ? copy : main) : main ?? copy;
+  if (newest) return ensureDebtCategories(newest);
 
   return createInitialState();
 }
 
-export async function savePersistedState(state: PersistedState): Promise<void> {
+export async function savePersistedState(current: PersistedState): Promise<void> {
+  const state = { ...current, savedAt: Date.now() };
   try {
     localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(state));
-  } catch { /* ignore quota */ }
+  } catch {
+    // Out of room: an old copy must not be mistaken for the latest one.
+    try { localStorage.removeItem(LS_FALLBACK_KEY); } catch { /* ignore */ }
+  }
 
   try {
     const db = await openDb();

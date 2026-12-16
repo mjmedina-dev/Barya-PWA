@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { DimeIcon } from '../icons';
 import { triggerHaptic, verifyPin } from '../analytics';
+import { PinDots, PinPad } from './PinPad';
 
 const FAILED_KEY = 'barya_pin_failed';
 const LOCKOUT_KEY = 'barya_pin_lockout_until';
@@ -65,15 +66,6 @@ export const PasscodeLock: React.FC<Props> = ({ storedHash, hapticsEnabled, onUn
     setEntered('');
   };
 
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (/^\d$/.test(e.key)) void tapDigit(e.key);
-      else if (e.key === 'Backspace' && !checking) setEntered((p) => p.slice(0, -1));
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  });
-
   return (
     <div
       style={{
@@ -102,32 +94,10 @@ export const PasscodeLock: React.FC<Props> = ({ storedHash, hapticsEnabled, onUn
               ? 'Incorrect PIN. Try again.'
               : 'Enter your 4-digit PIN'}
         </div>
-        <div style={{ display: 'flex', gap: 16, margin: '24px 0 12px' }}>
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} style={{ width: 14, height: 14, borderRadius: 999, background: i < entered.length ? 'var(--dark-bg)' : 'var(--secondary-bg)' }} />
-          ))}
-        </div>
+        <PinDots filled={entered.length} />
       </div>
 
-      <div style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'BACK'].map((k) =>
-          k === '' ? (
-            <div key="gap" />
-          ) : (
-            <button
-              key={k}
-              type="button"
-              disabled={lockedOut}
-              aria-label={k === 'BACK' ? 'Backspace' : k}
-              className="pressable"
-              onClick={() => (k === 'BACK' ? !checking && setEntered((p) => p.slice(0, -1)) : void tapDigit(k))}
-              style={{ height: 58, borderRadius: 22, background: 'var(--secondary-bg)', color: 'var(--primary-text)', fontSize: 20, fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-            >
-              {k === 'BACK' ? <DimeIcon name="ic_backspace" size={24} /> : k}
-            </button>
-          )
-        )}
-      </div>
+      <PinPad disabled={lockedOut} onDigit={(d) => void tapDigit(d)} onBackspace={() => { if (!checking) setEntered((p) => p.slice(0, -1)); }} />
     </div>
   );
 };

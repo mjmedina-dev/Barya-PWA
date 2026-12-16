@@ -4,13 +4,9 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import './styles.css';
 
-// Register offline-first Service Worker and immediately activate updates
-const updateSW = registerSW({
-  immediate: true,
-  onNeedRefresh() {
-    updateSW(true);
-  }
-});
+// Works offline after the first visit. An update is used from the next launch:
+// reloading right away would throw out whatever is being typed.
+registerSW({ immediate: true, onNeedReload() {} });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

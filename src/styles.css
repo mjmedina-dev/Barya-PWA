@@ -944,3 +944,11 @@ input:focus-visible {
 @keyframes barGrow {
   from { transform: scaleY(0); }
 }
+
+/* A hidden PIN that still brings up number keys, with no password autofill. */
+.pin-field {
+  -webkit-text-security: disc;
+}
+.pin-field:placeholder-shown {
+  -webkit-text-security: none;
+}

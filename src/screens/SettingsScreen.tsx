@@ -4,6 +4,7 @@ import { useBarya } from '../store';
 import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, ThemeMode, TransactionType } from '../types';
 import { epochDayToIso, hashPin, todayEpochDay, verifyPin } from '../analytics';
 import { clearPinFailures } from '../components/PasscodeLock';
+import { canInstallOnIos, InstallSteps } from '../components/InstallGuide';
 import { APP_VERSION } from '../labels';
 import {
   CategoryEmojiTile,
@@ -111,9 +112,10 @@ const CurrencyDialog: React.FC<{ selected: string; onSelect: (code: string) => v
 
 const PinField: React.FC<{ label: string; value: string; onChange: (v: string) => void }> = ({ label, value, onChange }) => (
   <input
-    className="dime-textfield"
-    type="password"
+    className="dime-textfield pin-field"
+    type="text"
     inputMode="numeric"
+    pattern="[0-9]*"
     autoComplete="off"
     placeholder={label}
     aria-label={label}
@@ -127,6 +129,7 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   const hasPin = settings.passcode !== '';
   const [verified, setVerified] = useState(!hasPin);
   const [pin, setPin] = useState('');
+  const [again, setAgain] = useState('');
   const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -151,7 +154,7 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
       onDismiss={onDismiss}
       dismissLabel="Cancel"
       confirmLabel={verified ? (busy ? 'Saving…' : 'Save PIN') : busy ? 'Checking…' : 'Continue'}
-      confirmDisabled={pin.length !== 4 || busy}
+      confirmDisabled={pin.length !== 4 || busy || (verified && again !== pin)}
       onConfirm={() => void confirm()}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -163,6 +166,9 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
               : 'Enter your current 4-digit PIN to change or turn off App Lock.'}
         </span>
         <PinField label={verified ? '4-Digit PIN' : 'Current 4-Digit PIN'} value={pin} onChange={(v) => { setPin(v); setWrong(false); }} />
+        {verified && <PinField label="Confirm PIN" value={again} onChange={setAgain} />}
+        {verified && again.length === 4 && again !== pin && <span role="alert" style={{ fontSize: 15, color: 'var(--alert-red)' }}>The PINs don&apos;t match.</span>}
+        {verified && <span style={{ fontSize: 15 }}>A forgotten PIN can&apos;t be recovered, so keep it somewhere safe.</span>}
         {verified && hasPin && (
           <button
             type="button"
@@ -213,7 +219,7 @@ async function saveFile(name: string, type: string, text: string): Promise<boole
   return true;
 }
 
-type Dialog = 'currency' | 'theme' | 'font' | 'numbers' | 'week' | 'pin' | 'autoLock' | 'erase' | 'restore' | 'licenses' | 'newCategory';
+type Dialog = 'install' | 'currency' | 'theme' | 'font' | 'numbers' | 'week' | 'pin' | 'autoLock' | 'erase' | 'restore' | 'licenses' | 'newCategory';
 
 export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFile }) => {
   const {
@@ -272,6 +278,11 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
       {page === 'ROOT' && (
         <div className="settings-page back">
           <h1 style={{ margin: 0, minHeight: 44, fontSize: 28, fontWeight: 600, lineHeight: 1.3 }}>Settings</h1>
+          {canInstallOnIos() && (
+            <Section title="Install">
+              <Row icon="ic_sf_plus" badge="blue" title="Add to Home Screen" value="How to" onClick={() => setDialog('install')} />
+            </Section>
+          )}
           <Section title="General">
             <Row icon="ic_sf_currency" badge="mint" title="Currency" value={currency.symbol.trim() === currency.code ? currency.code : `${currency.code} (${currency.symbol})`} onClick={() => setDialog('currency')} />
             <Divider />
@@ -388,6 +399,14 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
         }}
       />
 
+      {dialog === 'install' && (
+        <DimeAlertDialog title="Add to Home Screen" onDismiss={close} confirmLabel="Done" onConfirm={close}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <InstallSteps />
+            <span style={{ fontSize: 15 }}>The Home Screen app keeps its own data. To bring these entries along, use Back Up here first, then Restore From Backup there.</span>
+          </div>
+        </DimeAlertDialog>
+      )}
       {dialog === 'currency' && (
         <CurrencyDialog
           selected={settings.currencyCode}
