@@ -1,25 +1,27 @@
-import React, { useMemo, useState } from 'react';
-import { Calculator, Check, Delete, Plus, Repeat, Trash2, X } from 'lucide-react';
-import {
-  argbToCss,
-  CATEGORY_COLORS,
-  QUICK_EMOJIS,
-  RepeatCycle,
-  SYSTEM_KEY_DEBT,
-  Transaction,
-  TransactionType
-} from '../types';
-import {
-  epochDayToIso,
-  evaluateCalculatorExpression,
-  formatCurrency,
-  formatDayHeading,
-  groupThousands,
-  isoToEpochDay,
-  roundToCents,
-  triggerHaptic
-} from '../analytics';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { argbToCss, CATEGORY_COLORS, RepeatCycle, Transaction, TransactionType } from '../types';
+import { amountInputText, evaluateCalculatorExpression, formatCurrency, formatDayHeading, groupThousands, roundToCents } from '../analytics';
+import { REPEAT_CYCLES, REPEAT_LABEL, TYPE_OPTIONS } from '../labels';
 import { useBarya } from '../store';
+import {
+  DeleteDialog,
+  DimeAlertDialog,
+  DimeDatePickerDialog,
+  DimeDualAmountText,
+  DimeGlassCircleButton,
+  DimeNumberPad,
+  GlassPopoverMenu,
+  GlassPopoverRow,
+  GlassSegmentedPicker,
+  NewCategoryDialog,
+  useScrollLock,
+  useSwipeDown
+} from './DimePrimitives';
+
+const OPERATORS = '+−×÷';
+const evaluate = (text: string) => evaluateCalculatorExpression(text) ?? 0;
+const toCents = (amount: number) => Math.round(amount * 100);
 
 interface Props {
   editing: Transaction | null;
@@ -27,472 +29,374 @@ interface Props {
   onClose: () => void;
 }
 
-const REPEAT_OPTIONS: { value: RepeatCycle; label: string }[] = [
-  { value: 'NONE', label: 'Does not repeat' },
-  { value: 'DAILY', label: 'Repeats Daily' },
-  { value: 'WEEKLY', label: 'Repeats Weekly' },
-  { value: 'MONTHLY', label: 'Repeats Monthly' },
-  { value: 'YEARLY', label: 'Repeats Yearly' }
-];
-
 export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'EXPENSE', onClose }) => {
   const {
-    categories,
-    accounts,
-    settings,
-    currency,
-    today,
-    saveTransaction,
-    deleteTransaction,
-    restoreTransaction,
-    addCategory,
-    showToast
+    categories, accounts, transactions, transactionsById, settings, currency, today,
+    saveTransaction, deleteTransaction, restoreTransaction, stopRepeating, addCategory, showToast
   } = useBarya();
 
+  const card = useRef<HTMLDivElement>(null);
+  useScrollLock();
+  useSwipeDown(card, onClose);
+
+  // The entry this one's series repeats, while it still repeats.
+  const root = editing ? (editing.templateId != null ? transactionsById.get(editing.templateId) : undefined) ?? editing : null;
+  const series = root && root.repeatCycle !== 'NONE' ? root : null;
+
   const [type, setType] = useState<TransactionType>(editing?.type ?? initialType);
-  const filteredCats = useMemo(
-    () => categories.filter((c) => c.type === type && c.systemKey !== SYSTEM_KEY_DEBT),
-    [categories, type]
-  );
-
-  const [categoryId, setCategoryId] = useState<number>(() => editing?.categoryId ?? filteredCats[0]?.id ?? 0);
+  const [cents, setCents] = useState(editing ? toCents(editing.amount) : 0);
+  const [expression, setExpression] = useState(editing ? amountInputText(editing.amount) : '');
   const [note, setNote] = useState(editing?.note ?? '');
-  const [dateEpochDay, setDateEpochDay] = useState(editing?.dateEpochDay ?? today);
-  const [repeatCycle, setRepeatCycle] = useState<RepeatCycle>(editing?.repeatCycle ?? 'NONE');
-  const [accountId, setAccountId] = useState<number | null>(editing?.accountId ?? accounts[0]?.id ?? null);
-  const [showOperatorRow, setShowOperatorRow] = useState(false);
+  const [date, setDate] = useState(editing?.dateEpochDay ?? today);
+  const [repeat, setRepeat] = useState<RepeatCycle>(series?.repeatCycle ?? 'NONE');
+  const [accountId, setAccountId] = useState<number | null>(() =>
+    editing
+      ? editing.accountId ?? null
+      : transactions.find((t) => t.accountId != null && accounts.some((a) => a.id === t.accountId))?.accountId ?? accounts[0]?.id ?? null
+  );
+  const [operators, setOperators] = useState(false);
+  const [menu, setMenu] = useState<'repeat' | 'account' | null>(null);
+  const [dialog, setDialog] = useState<'date' | 'category' | 'newCategory' | 'delete' | 'stop' | null>(null);
+  const done = useRef(false);
 
-  const [showRepeatMenu, setShowRepeatMenu] = useState(false);
-  const [showCatPicker, setShowCatPicker] = useState(false);
-  const [showAccMenu, setShowAccMenu] = useState(false);
+  const choices = useMemo(() => categories.filter((c) => c.type === type), [categories, type]);
+  const [pickedCategory, setPickedCategory] = useState(editing?.categoryId ?? 0);
+  // The last pick if it fits the type, then the entry's own category, then the first one.
+  const category =
+    choices.find((c) => c.id === pickedCategory) ?? choices.find((c) => c.id === editing?.categoryId) ?? choices[0];
+  const account = accounts.find((a) => a.id === accountId);
 
-  const [showNewCat, setShowNewCat] = useState(false);
-  const [newCatName, setNewCatName] = useState('');
-  const [newCatEmoji, setNewCatEmoji] = useState('✨');
-  const [newCatColor, setNewCatColor] = useState(CATEGORY_COLORS[0]);
+  const centsShift = settings.numberEntryMode === 'CENTS_SHIFT' && currency.defaultDecimals > 0;
+  const shifting = centsShift && !operators;
+  const amount = shifting ? cents / 100 : roundToCents(evaluate(expression));
+  const hasOperator = !shifting && [...expression.slice(1)].some((c) => OPERATORS.includes(c));
+  const hasInput = shifting ? cents > 0 : expression.length > 0;
+  const digits = shifting
+    ? (cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : groupThousands(expression || '0');
+  const length = currency.symbol.length + digits.length;
+  const amountSize = length <= 6 ? 60 : length <= 8 ? 48 : length <= 11 ? 36 : length <= 16 ? 26 : 20;
 
-  const isCentsShift = settings.numberEntryMode === 'CENTS_SHIFT' && currency.defaultDecimals > 0;
-  const usingCentsShiftNow = isCentsShift && !showOperatorRow;
-
-  const [expr, setExpr] = useState<string>(() => {
-    if (!editing) return '';
-    if (isCentsShift) return String(Math.round(editing.amount * 100));
-    return String(roundToCents(editing.amount));
-  });
-
-  const hasOperator = !usingCentsShiftNow && /[+−×÷]/.test(expr.slice(1));
-
-  const evaluatedAmount = useMemo(() => {
-    if (!expr) return 0;
-    if (usingCentsShiftNow) {
-      const digits = expr.replace(/\D/g, '');
-      return digits ? Number(digits) / 100 : 0;
-    }
-    return evaluateCalculatorExpression(expr) ?? 0;
-  }, [expr, usingCentsShiftNow]);
-
-  const displayDigits = useMemo(() => {
-    if (!expr) return '0';
-    if (usingCentsShiftNow) {
-      const val = Number(expr.replace(/\D/g, '') || '0') / 100;
-      return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-    return groupThousands(expr);
-  }, [expr, usingCentsShiftNow]);
-
-  const hasInput = expr.length > 0 && evaluatedAmount >= 0 && displayDigits !== '0';
-  const amountLen = currency.symbol.length + displayDigits.length;
-  const amountFontSize = amountLen <= 6 ? 60 : amountLen <= 8 ? 48 : amountLen <= 11 ? 36 : 26;
-
-  const selectedCategory = filteredCats.find((c) => c.id === categoryId) ?? filteredCats[0];
-  const selectedAccount = accounts.find((a) => a.id === accountId) ?? null;
-
-  const switchType = (next: TransactionType) => {
-    setType(next);
-    const nextCats = categories.filter((c) => c.type === next && c.systemKey !== SYSTEM_KEY_DEBT);
-    if (!nextCats.some((c) => c.id === categoryId)) setCategoryId(nextCats[0]?.id ?? 0);
+  const write = (next: string) => {
+    setExpression(next);
+    setCents(toCents(evaluate(next)));
+  };
+  const writeCents = (next: number) => {
+    setCents(next);
+    setExpression(next === 0 ? '' : (next / 100).toFixed(2));
   };
 
-  const pressKey = (k: string) => {
-    triggerHaptic(settings.hapticsEnabled, 8);
-    if (k === 'DEL') {
-      setExpr((prev) => prev.slice(0, -1));
+  const typeDigit = (key: string) => {
+    if (shifting) {
+      if (key !== '.' && cents < 1_000_000_000) writeCents(cents * 10 + Number(key));
       return;
     }
-    if (['+', '−', '×', '÷'].includes(k)) {
-      setExpr((prev) => {
-        if (!prev) return '';
-        const base = isCentsShift && !/[+−×÷]/.test(prev) ? String(Number(prev.replace(/\D/g, '') || '0') / 100) : prev;
-        if (/[+−×÷]$/.test(base)) return base.slice(0, -1) + k;
-        return base + k;
-      });
+    const last = expression.split(/[+−×÷]/).pop() ?? '';
+    if (key === '.') {
+      if ((currency.defaultDecimals === 0 && !operators) || last.includes('.')) return;
+      setExpression(last ? `${expression}.` : `${expression}0.`);
       return;
     }
-    if (k === '.') {
-      if (usingCentsShiftNow) return;
-      setExpr((prev) => {
-        const last = prev.split(/[+−×÷]/).pop() ?? '';
-        if (last.includes('.')) return prev;
-        return prev === '' || /[+−×÷]$/.test(prev) ? prev + '0.' : prev + '.';
-      });
-      return;
-    }
-    setExpr((prev) => {
-      if (prev.length >= 16) return prev;
-      if (usingCentsShiftNow) return (prev + k).replace(/^0+/, '');
-      const last = prev.split(/[+−×÷]/).pop() ?? '';
-      if (last.includes('.') && last.split('.')[1].length >= 2) return prev;
-      return prev === '0' ? k : prev + k;
-    });
+    if (last === '0') return write(expression.slice(0, -1) + key);
+    const [whole, decimals] = last.split('.');
+    if (decimals != null ? decimals.length >= 2 : whole.length >= 8) return;
+    write(expression + key);
+  };
+  const typeOperator = (op: string) => {
+    const base = expression || (cents > 0 ? (cents / 100).toFixed(2) : '');
+    if (base) setExpression((OPERATORS.includes(base[base.length - 1]) ? base.slice(0, -1) : base) + op);
+  };
+  const backspace = () => (shifting ? writeCents(Math.floor(cents / 10)) : write(expression.slice(0, -1)));
+  const collapse = () => {
+    const result = evaluateCalculatorExpression(expression);
+    if (result != null) write(amountInputText(result));
   };
 
-  const handleSave = () => {
-    if (hasOperator) {
-      const res = evaluateCalculatorExpression(expr);
-      if (res != null) {
-        setExpr(isCentsShift && !showOperatorRow ? String(Math.round(res * 100)) : String(res));
-        return;
-      }
+  const suggestions = useMemo(() => {
+    const q = note.trim().toLowerCase();
+    if (!q || editing) return [];
+    const seen = new Set<string>();
+    const out: Transaction[] = [];
+    for (const t of transactions) {
+      const key = t.note.toLowerCase();
+      if (t.type !== type || !key.trim() || !key.includes(q) || key === q || seen.has(key)) continue;
+      seen.add(key);
+      if (out.push(t) === 4) break;
     }
-    if (evaluatedAmount <= 0) return showToast('Enter an amount');
-    const validCatId = categories.some((c) => c.id === categoryId) ? categoryId : filteredCats[0]?.id ?? categories[0]?.id;
+    return out;
+  }, [note, editing, transactions, type]);
+
+  const canSubmit = amount > 0 && category != null;
+  const submit = () => {
+    if (done.current || !canSubmit) return;
+    done.current = true;
+    const last = editing?.lastGeneratedEpochDay;
     saveTransaction({
       id: editing?.id,
-      amount: evaluatedAmount,
+      amount,
       note: note.trim(),
-      categoryId: validCatId,
+      categoryId: category.id,
       type,
-      dateEpochDay,
-      repeatCycle,
+      dateEpochDay: date,
+      createdAtMillis: editing?.createdAtMillis,
+      repeatCycle: repeat,
       templateId: editing?.templateId ?? null,
-      lastGeneratedEpochDay: editing?.lastGeneratedEpochDay ?? null,
-      accountId
+      lastGeneratedEpochDay:
+        last == null || editing!.dateEpochDay !== date ? null : editing!.repeatCycle === 'NONE' ? Math.max(last, today) : last,
+      accountId: account?.id ?? null
     });
-    triggerHaptic(settings.hapticsEnabled, 14);
     onClose();
   };
 
-  const handleDelete = () => {
-    if (!editing) return;
-    const removed = deleteTransaction(editing.id);
-    onClose();
-    if (removed) showToast('Transaction deleted', () => restoreTransaction(removed));
-  };
+  // Typing on a hardware keyboard works like the pad.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (dialog || menu || e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey) return;
+      if (/^[\d.]$/.test(e.key)) typeDigit(e.key);
+      else if (e.key === 'Backspace') backspace();
+      else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
+      else if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
 
-  const createCategory = () => {
-    if (!newCatName.trim()) return;
-    const id = addCategory({
-      name: newCatName.trim(),
-      emoji: newCatEmoji || '📌',
-      colorHex: newCatColor,
-      type,
-      isDefault: false
-    });
-    setCategoryId(id);
-    setNewCatName('');
-    setShowNewCat(false);
-    setShowCatPicker(false);
-  };
+  const dragStart = useRef<[number, number] | null>(null);
+  const dot = <span style={{ color: 'var(--subtitle-text)', opacity: 0.5, fontWeight: 600 }}>·</span>;
+  const metaStyle: React.CSSProperties = { padding: '12px 4px', fontSize: 17, fontWeight: 600, color: 'var(--subtitle-text)' };
+  const repeating = repeat !== 'NONE';
 
-  return (
-    <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet sheet-full" onClick={(e) => e.stopPropagation()}>
-        <div className="sheet-handle" />
-
-        {/* Exact Dime Top Bar: Close | Expense/Income GlassSegmentedPicker | Delete + Repeat */}
-        <div className="between" style={{ gap: 8 }}>
-          <button className="glass-circle" onClick={onClose} aria-label="Close">
-            <X size={19} />
-          </button>
-
-          {settings.incomeTracking ? (
-            <div className="glass-seg">
-              <button className={`glass-seg-item ${type === 'EXPENSE' ? 'active' : ''}`} onClick={() => switchType('EXPENSE')}>
-                Expense
-              </button>
-              <button className={`glass-seg-item ${type === 'INCOME' ? 'active' : ''}`} onClick={() => switchType('INCOME')}>
-                Income
-              </button>
-            </div>
+  return createPortal(
+    <div className="dime-sheet-scrim" style={{ padding: 0 }} onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={card} className="dime-full-sheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}>
+        <div className="row" style={{ width: '100%', height: 44, flexShrink: 0, justifyContent: 'space-between', gap: 10 }}>
+          <DimeGlassCircleButton icon="ic_sf_xmark" label="Close" onClick={onClose} />
+          {settings.incomeTracking || editing?.type === 'INCOME' ? (
+            <GlassSegmentedPicker value={type} options={TYPE_OPTIONS} onSelect={setType} />
           ) : (
-            <span style={{ fontSize: 20, fontWeight: 600 }}>{editing ? 'Edit' : 'Expense'}</span>
+            <span style={{ fontSize: 20, fontWeight: 600 }}>Expense</span>
           )}
-
           <div className="row" style={{ gap: 8 }}>
             {editing && (
-              <button
-                className="glass-circle"
-                style={{ background: 'rgba(254, 71, 58, 0.18)', color: 'var(--danger)' }}
-                onClick={handleDelete}
-                aria-label="Delete"
-              >
-                <Trash2 size={18} />
-              </button>
+              <DimeGlassCircleButton
+                icon="ic_sf_trash_fill"
+                label="Delete transaction"
+                containerColor="color-mix(in srgb, var(--alert-red) 20%, transparent)"
+                iconColor="var(--alert-red)"
+                onClick={() => setDialog('delete')}
+              />
             )}
-
-            <div style={{ position: 'relative' }}>
-              <button
-                className="glass-circle"
-                style={
-                  repeatCycle !== 'NONE'
-                    ? { background: 'rgba(0, 168, 111, 0.2)', color: 'var(--income)' }
-                    : undefined
-                }
-                onClick={() => setShowRepeatMenu((v) => !v)}
-                aria-label="Repeat"
-              >
-                <Repeat size={18} />
-              </button>
-              {showRepeatMenu && (
-                <>
-                  <div className="popover-backdrop" onClick={() => setShowRepeatMenu(false)} />
-                  <div className="popover-menu" style={{ right: 0, top: 50 }}>
-                    {REPEAT_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.value}
-                        className="popover-row"
-                        onClick={() => { setRepeatCycle(opt.value); setShowRepeatMenu(false); }}
-                      >
-                        <span>{opt.label}</span>
-                        {repeatCycle === opt.value && <Check size={16} />}
-                      </button>
-                    ))}
-                  </div>
-                </>
+            <div>
+              <DimeGlassCircleButton
+                icon="ic_sf_repeat"
+                label="Repeat cycle"
+                containerColor={repeating ? 'color-mix(in srgb, var(--income-green) 20%, transparent)' : undefined}
+                iconColor={repeating ? 'var(--income-green)' : undefined}
+                onClick={() => setMenu('repeat')}
+              />
+              {menu === 'repeat' && (
+                <GlassPopoverMenu align="end" onDismiss={() => setMenu(null)}>
+                  {REPEAT_CYCLES.map((c) => (
+                    <GlassPopoverRow key={c} title={REPEAT_LABEL[c]} selected={c === repeat} onClick={() => { setRepeat(c); setMenu(null); }} />
+                  ))}
+                </GlassPopoverMenu>
               )}
             </div>
           </div>
         </div>
 
-        {/* Centered Amount + Note Area (flex: 1) */}
         <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8
+          style={{ flex: 1, width: '100%', minHeight: 0, marginTop: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+          onTouchStart={(e) => { dragStart.current = [e.touches[0].clientX, e.touches[0].clientY]; }}
+          onTouchEnd={(e) => {
+            const from = dragStart.current;
+            dragStart.current = null;
+            if (!from || !settings.incomeTracking) return;
+            const dx = e.changedTouches[0].clientX - from[0];
+            if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(e.changedTouches[0].clientY - from[1])) setType(dx > 0 ? 'INCOME' : 'EXPENSE');
           }}
         >
-          <div className="row" style={{ gap: 12, justifyContent: 'center' }}>
+          <div className="row" style={{ justifyContent: 'center', gap: 12, maxWidth: '100%' }}>
             {settings.showCalculator && (
-              <button
-                className="glass-circle"
-                style={
-                  showOperatorRow
-                    ? { background: 'var(--dark-bg)', color: 'var(--light-icon)' }
-                    : { color: 'var(--text-sub)' }
-                }
-                onClick={() => setShowOperatorRow((v) => !v)}
-                aria-label="Toggle calculator"
-              >
-                <Calculator size={18} />
-              </button>
+              <DimeGlassCircleButton
+                icon="ic_sf_calculator"
+                label="Toggle calculator operators"
+                iconSize={18}
+                containerColor={operators ? 'var(--dark-bg)' : undefined}
+                iconColor={operators ? 'var(--light-icon)' : 'var(--subtitle-text)'}
+                onClick={() => setOperators((v) => !v)}
+              />
             )}
-
-            <div
-              className="dual-amount"
-              style={{
-                fontSize: amountFontSize,
-                fontWeight: 700,
-                opacity: hasInput ? 1 : 0.3,
-                color: type === 'INCOME' && hasInput ? 'var(--income)' : 'var(--text)'
-              }}
-            >
-              <span className="dual-prefix">
-                {type === 'INCOME' && hasInput ? `+${currency.symbol}` : currency.symbol}
-              </span>
-              <span>{displayDigits}</span>
-            </div>
-
-            {!usingCentsShiftNow && expr.length > 0 && (
-              <button className="glass-circle" onClick={() => pressKey('DEL')} aria-label="Backspace">
-                <Delete size={19} />
-              </button>
-            )}
+            <DimeDualAmountText
+              prefix={type === 'INCOME' && hasInput ? `+${currency.symbol}` : currency.symbol}
+              digits={digits}
+              fontSize={amountSize}
+              fontWeight={700}
+              digitColor={hasInput ? 'var(--primary-text)' : 'color-mix(in srgb, var(--primary-text) 30%, transparent)'}
+              style={{ lineHeight: 1.2 }}
+            />
+            {!shifting && expression && <DimeGlassCircleButton icon="ic_sf_delete_left_fill" label="Delete last digit" onClick={backspace} />}
           </div>
-
-          {hasOperator && evaluatedAmount > 0 && (
-            <div className="tnum" style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-sub)' }}>
-              = {formatCurrency(evaluatedAmount, currency)}
-            </div>
+          {hasOperator && amount > 0 && (
+            <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>= {formatCurrency(amount, currency)}</span>
           )}
-
           <input
-            value={note}
-            onChange={(e) => setNote(e.target.value.slice(0, 80))}
+            className="dime-bare-input"
+            style={{ width: '70%', height: 44, fontSize: 17, fontWeight: 500, textAlign: 'center' }}
             placeholder="Note"
-            style={{
-              width: '72%',
-              height: 44,
-              border: 'none',
-              background: 'transparent',
-              outline: 'none',
-              textAlign: 'center',
-              fontSize: 17,
-              fontWeight: 500
-            }}
+            aria-label="Note"
+            maxLength={80}
+            enterKeyHint="done"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
         </div>
 
-        {/* Exact Dime Inline Metadata Row: Today · 🍔 Food · Cash */}
-        <div className="row" style={{ justifyContent: 'center', gap: 8, padding: '8px 0 12px', flexWrap: 'wrap' }}>
-          <label style={{ position: 'relative', fontSize: 17, fontWeight: 600, color: 'var(--text-sub)', cursor: 'pointer' }}>
-            {formatDayHeading(dateEpochDay, today)}
-            <input
-              type="date"
-              value={epochDayToIso(dateEpochDay)}
-              onChange={(e) => {
-                const ep = isoToEpochDay(e.target.value);
-                if (ep != null) setDateEpochDay(ep);
-              }}
-              style={{ position: 'absolute', inset: 0, opacity: 0, cursor: 'pointer' }}
-            />
-          </label>
-
-          <span style={{ fontSize: 17, fontWeight: 600, color: 'var(--text-sub)', opacity: 0.5 }}>·</span>
-
-          <button
-            style={{
-              fontSize: 17,
-              fontWeight: 600,
-              color: selectedCategory ? argbToCss(selectedCategory.colorHex) : 'var(--text-sub)'
-            }}
-            onClick={() => setShowCatPicker(true)}
-          >
-            {selectedCategory ? `${selectedCategory.emoji} ${selectedCategory.name}` : 'Category'}
-          </button>
-
-          {accounts.length > 0 && (
-            <>
-              <span style={{ fontSize: 17, fontWeight: 600, color: 'var(--text-sub)', opacity: 0.5 }}>·</span>
-              <div style={{ position: 'relative' }}>
+        <div style={{ height: 4 }} />
+        {suggestions.length > 0 ? (
+          <div className="hscroll" style={{ width: '100%', flexShrink: 0 }}>
+            {suggestions.map((s) => {
+              const color = categories.find((c) => c.id === s.categoryId)?.colorHex ?? CATEGORY_COLORS[0];
+              return (
                 <button
-                  style={{ fontSize: 17, fontWeight: 600, color: 'var(--text-sub)' }}
-                  onClick={() => setShowAccMenu((v) => !v)}
+                  key={s.id}
+                  type="button"
+                  className="dime-glass row pressable"
+                  style={{ borderRadius: 999, padding: '12px 16px', gap: 6, flexShrink: 0, fontSize: 17, fontWeight: 500 }}
+                  onClick={() => {
+                    setNote(s.note);
+                    if (amount <= 0) write(amountInputText(s.amount));
+                    if (choices.some((c) => c.id === s.categoryId)) setPickedCategory(s.categoryId);
+                  }}
                 >
-                  {selectedAccount ? `${selectedAccount.type.emoji} ${selectedAccount.name}` : 'No account'}
+                  {s.note}
+                  <span style={{ borderRadius: 8, padding: '2px 6px', fontSize: 13, color: argbToCss(color), background: argbToCss(color, 0.23) }}>
+                    {formatCurrency(s.amount, currency)}
+                  </span>
                 </button>
-                {showAccMenu && (
-                  <>
-                    <div className="popover-backdrop" onClick={() => setShowAccMenu(false)} />
-                    <div className="popover-menu" style={{ bottom: 34, right: 0 }}>
-                      <button className="popover-row" onClick={() => { setAccountId(null); setShowAccMenu(false); }}>
-                        <span>No account</span>
-                        {accountId == null && <Check size={15} />}
-                      </button>
-                      {accounts.map((a) => (
-                        <button key={a.id} className="popover-row" onClick={() => { setAccountId(a.id); setShowAccMenu(false); }}>
-                          <span>{a.type.emoji} {a.name}</span>
-                          {accountId === a.id && <Check size={15} />}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Collapsible Calculator Operators Row */}
-        {showOperatorRow && settings.showCalculator && (
-          <div className="dime-op-row">
-            {['÷', '×', '−', '+'].map((op) => (
-              <button key={op} className="dime-op-key" onClick={() => pressKey(op)}>{op}</button>
-            ))}
+              );
+            })}
           </div>
-        )}
-
-        {/* Exact Dime 3-Column Number Pad */}
-        <div className="dime-numpad">
-          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-            <button key={d} className="dime-num-key" onClick={() => pressKey(d)}>{d}</button>
-          ))}
-          <button
-            className="dime-num-key"
-            onClick={() => pressKey(usingCentsShiftNow ? 'DEL' : '.')}
-            aria-label={usingCentsShiftNow ? 'Backspace' : 'Decimal'}
-          >
-            {usingCentsShiftNow ? <Delete size={22} /> : '.'}
-          </button>
-          <button className="dime-num-key" onClick={() => pressKey('0')}>0</button>
-          <button className="dime-num-key submit" onClick={handleSave} aria-label="Save">
-            {hasOperator ? '=' : <Check size={24} strokeWidth={2.8} />}
-          </button>
-        </div>
-
-        {/* Category Picker Sheet */}
-        {showCatPicker && (
-          <div className="sheet-backdrop" onClick={() => setShowCatPicker(false)}>
-            <div className="sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="sheet-handle" />
-              <div className="between" style={{ marginBottom: 14 }}>
-                <span style={{ fontSize: 19, fontWeight: 700 }}>Category</span>
-                <button className="pill" onClick={() => setShowNewCat(true)}><Plus size={15} /> New</button>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
-                {filteredCats.map((cat) => {
-                  const active = cat.id === categoryId;
-                  return (
-                    <button
-                      key={cat.id}
-                      onClick={() => { setCategoryId(cat.id); setShowCatPicker(false); }}
-                      style={{
-                        padding: '12px 8px',
-                        borderRadius: 16,
-                        background: active ? argbToCss(cat.colorHex) : argbToCss(cat.colorHex, 0.14),
-                        color: active ? '#fff' : 'var(--text)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'center',
-                        gap: 6
-                      }}
-                    >
-                      <span style={{ fontSize: 22 }}>{cat.emoji}</span>
-                      <span style={{ fontSize: 13, fontWeight: 600, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {cat.name}
-                      </span>
+        ) : (
+          <>
+            <div className="row" style={{ gap: 8, maxWidth: '100%', flexShrink: 0 }}>
+              <button type="button" style={{ ...metaStyle, whiteSpace: 'nowrap' }} onClick={() => setDialog('date')}>{formatDayHeading(date, today)}</button>
+              {dot}
+              <button
+                type="button"
+                className="ellipsis"
+                style={{ ...metaStyle, ...(category ? { color: argbToCss(category.colorHex) } : {}) }}
+                onClick={() => setDialog('category')}
+              >
+                {category ? `${category.emoji} ${category.name}` : 'Category'}
+              </button>
+              {accounts.length > 0 && (
+                <>
+                  {dot}
+                  <div style={{ minWidth: 0, display: 'flex' }}>
+                    <button type="button" className="ellipsis" style={metaStyle} disabled={accounts.length <= 1 && !!account} onClick={() => setMenu('account')}>
+                      {account ? `${account.type.emoji} ${account.name}` : 'Choose account'}
                     </button>
-                  );
-                })}
-              </div>
+                    {menu === 'account' && (
+                      <GlassPopoverMenu align="end" above onDismiss={() => setMenu(null)}>
+                        {accounts.map((a) => (
+                          <GlassPopoverRow key={a.id} title={`${a.type.emoji} ${a.name}`} selected={a.id === accountId} onClick={() => { setAccountId(a.id); setMenu(null); }} />
+                        ))}
+                      </GlassPopoverMenu>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
-          </div>
+            {series && (
+              <div className="row" style={{ gap: 8, fontSize: 15, flexShrink: 0 }}>
+                <span style={{ fontWeight: 500, color: 'var(--subtitle-text)' }}>{REPEAT_LABEL[series.repeatCycle]}</span>
+                <button type="button" style={{ padding: '12px 6px', fontWeight: 600, color: 'var(--alert-red)' }} onClick={() => setDialog('stop')}>Stop Repeating</button>
+              </div>
+            )}
+          </>
         )}
 
-        {/* New Category Modal */}
-        {showNewCat && (
-          <div className="sheet-backdrop" onClick={() => setShowNewCat(false)}>
-            <div className="sheet" onClick={(e) => e.stopPropagation()}>
-              <div className="sheet-handle" />
-              <div className="between" style={{ marginBottom: 12 }}>
-                <span style={{ fontSize: 18, fontWeight: 700 }}>New Category</span>
-                <button className="glass-circle" style={{ width: 34, height: 34 }} onClick={() => setShowNewCat(false)}><X size={16} /></button>
-              </div>
-              <input className="input" placeholder="Category name" value={newCatName} onChange={(e) => setNewCatName(e.target.value)} style={{ marginBottom: 12 }} />
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 110, overflowY: 'auto', marginBottom: 12 }}>
-                {QUICK_EMOJIS.slice(0, 40).map((em) => (
-                  <button
-                    key={em}
-                    onClick={() => setNewCatEmoji(em)}
-                    style={{ width: 36, height: 36, borderRadius: 10, fontSize: 18, background: newCatEmoji === em ? argbToCss(newCatColor, 0.25) : 'var(--bg-secondary)' }}
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-                {CATEGORY_COLORS.slice(0, 12).map((c) => (
-                  <button key={c} onClick={() => setNewCatColor(c)} style={{ width: 28, height: 28, borderRadius: 99, background: argbToCss(c), outline: newCatColor === c ? '3px solid var(--text)' : 'none', outlineOffset: 2 }} />
-                ))}
-              </div>
-              <button className="btn-primary" onClick={createCategory}>Create Category</button>
-            </div>
-          </div>
-        )}
+        <div style={{ height: 12, flexShrink: 0 }} />
+        <DimeNumberPad
+          centsShiftMode={centsShift}
+          showOperatorRow={settings.showCalculator && operators}
+          allowDecimal={currency.defaultDecimals > 0}
+          submitEnabled={canSubmit}
+          hapticsEnabled={settings.hapticsEnabled}
+          onDigit={typeDigit}
+          onOperator={typeOperator}
+          onEquals={collapse}
+          onBackspace={backspace}
+          onSubmit={submit}
+        />
       </div>
-    </div>
+
+      {dialog === 'stop' && series && (
+        <DeleteDialog
+          title="Stop Repeating?"
+          message="It won't be logged again. What's already logged stays."
+          confirmLabel="Stop Repeating"
+          onDismiss={() => setDialog(null)}
+          onDelete={() => { setDialog(null); setRepeat('NONE'); stopRepeating(series.id); }}
+        />
+      )}
+      {dialog === 'delete' && editing && (
+        <DeleteDialog
+          title={editing.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
+          message="You can undo this right after deleting."
+          onDismiss={() => setDialog(null)}
+          onDelete={() => {
+            if (done.current) return;
+            done.current = true;
+            const removed = deleteTransaction(editing.id);
+            onClose();
+            if (removed) showToast('Transaction deleted', () => restoreTransaction(removed));
+          }}
+        />
+      )}
+      {dialog === 'category' && (
+        <DimeAlertDialog title="Choose Category" onDismiss={() => setDialog(null)} dismissLabel="Close" confirmLabel="+ New Category" onConfirm={() => setDialog('newCategory')}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {choices.map((c) => {
+              const active = c.id === category?.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={active}
+                  className="row"
+                  onClick={() => { setPickedCategory(c.id); setDialog(null); }}
+                  style={{
+                    borderRadius: 14, padding: '12px 16px', gap: 8, fontSize: 17, fontWeight: 500, color: 'var(--primary-text)',
+                    background: active ? argbToCss(c.colorHex, 0.24) : 'var(--glass-tint)',
+                    boxShadow: active ? `inset 0 0 0 1.5px ${argbToCss(c.colorHex)}` : 'none'
+                  }}
+                >
+                  <span style={{ fontSize: 16 }}>{c.emoji}</span>
+                  {c.name}
+                </button>
+              );
+            })}
+          </div>
+        </DimeAlertDialog>
+      )}
+      {dialog === 'newCategory' && (
+        <NewCategoryDialog
+          initialType={type}
+          onDismiss={() => setDialog(null)}
+          onSave={(c) => {
+            setPickedCategory(addCategory(c));
+            setType(c.type);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === 'date' && (
+        <DimeDatePickerDialog date={date} startWeekOnMonday={settings.startWeekOnMonday} onDismiss={() => setDialog(null)} onSelect={setDate} />
+      )}
+    </div>,
+    document.body
   );
 };

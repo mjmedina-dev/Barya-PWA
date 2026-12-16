@@ -1,531 +1,340 @@
-import React, { useMemo, useState } from 'react';
-import { ArrowLeftRight, Check, ChevronsUpDown, Inbox, Repeat, Search, SlidersHorizontal, X } from 'lucide-react';
-import { argbToCss, LogSummaryMode, TimePeriod, Transaction, TransactionType } from '../types';
+import React, { useEffect, useMemo, useState } from 'react';
+import { DimeIcon } from '../icons';
+import { useBarya } from '../store';
+import { Transaction, TransactionType, Transfer, TimePeriod } from '../types';
 import {
   buildUpcomingPreviewList,
+  epochDayToIso,
   epochDayToYmd,
   filterByPeriod,
   formatCurrency,
-  formatShortDate,
+  formatDayHeading,
+  formatFullDate,
   isLoanEntry,
+  periodRange,
   splitCurrency
 } from '../analytics';
-import { useBarya } from '../store';
+import { PERIODS, SUMMARY_MODES, TYPE_OPTIONS } from '../labels';
+import { EntryRow, nameOf, UndoTransferDialog } from '../components/Entries';
+import {
+  CategoryIcon,
+  DayHeader,
+  DimeChoicePill,
+  DimeDualAmountText,
+  DimeEmptyState,
+  DimeGlassCircleButton,
+  GlassCapsuleButton,
+  GlassPopoverMenu,
+  GlassPopoverRow,
+  GlassSegmentedPicker,
+  TransactionRow
+} from '../components/DimePrimitives';
 
-interface Props {
-  onAdd: () => void;
-  onEdit: (tx: Transaction) => void;
-}
-
-type LogFilterMode = 'ALL' | 'CATEGORY' | 'DATE' | 'TYPE' | 'RECURRING' | 'UPCOMING';
-
-const FILTER_MODES: { value: LogFilterMode; label: string; tag: string }[] = [
-  { value: 'ALL', label: 'All Logs', tag: '' },
-  { value: 'CATEGORY', label: 'By Category', tag: 'by category' },
-  { value: 'DATE', label: 'By Date', tag: 'by date' },
-  { value: 'TYPE', label: 'By Type', tag: 'by type' },
-  { value: 'RECURRING', label: 'Recurring', tag: 'recurring' },
-  { value: 'UPCOMING', label: 'Upcoming', tag: 'upcoming' }
+type Filter = 'ALL' | 'CATEGORY' | 'DATE' | 'TYPE' | 'RECURRING' | 'UPCOMING';
+const FILTERS: [Filter, string, string][] = [
+  ['ALL', 'All Logs', ''],
+  ['CATEGORY', 'By Category', 'by category'],
+  ['DATE', 'By Date', 'by date'],
+  ['TYPE', 'By Type', 'by type'],
+  ['RECURRING', 'Recurring', 'recurring'],
+  ['UPCOMING', 'Upcoming', 'upcoming']
 ];
 
-const TIME_PERIODS: { value: TimePeriod; label: string; dimeSubtitle: string }[] = [
-  { value: 'TODAY', label: 'Today', dimeSubtitle: 'today' },
-  { value: 'WEEK', label: 'This Week', dimeSubtitle: 'this week' },
-  { value: 'MONTH', label: 'This Month', dimeSubtitle: 'this month' },
-  { value: 'YEAR', label: 'This Year', dimeSubtitle: 'this year' },
-  { value: 'ALL', label: 'All Time', dimeSubtitle: 'all time' }
-];
-
-const SUMMARY_MODES: { value: LogSummaryMode; heading: string; menuLabel: string }[] = [
-  { value: 'TOTAL_SPENT', heading: 'Spent', menuLabel: 'Total Spent' },
-  { value: 'TOTAL_INCOME', heading: 'Earned', menuLabel: 'Total Income' },
-  { value: 'NET_TOTAL', heading: 'Net total', menuLabel: 'Net Total' }
-];
-
-const DAYS_UPPER = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-const MONTHS_UPPER = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-
-function dimeDayHeaderText(epochDay: number, today: number): string {
-  if (epochDay === today) return 'TODAY';
-  if (epochDay === today - 1) return 'YESTERDAY';
-  if (epochDay === today + 1) return 'TOMORROW';
-  const d = epochDayToYmd(epochDay);
-  const t = epochDayToYmd(today);
-  if (d.year === t.year) return `${DAYS_UPPER[d.dow]}, ${d.day} ${MONTHS_UPPER[d.month - 1]}`;
-  return `${d.day} ${MONTHS_UPPER[d.month - 1]} ${d.year}`;
-}
-
-export const LogScreen: React.FC<Props> = ({ onAdd, onEdit }) => {
+export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) => void }> = ({ onAdd, onEdit }) => {
   const {
-    transactions,
-    transactionsById,
-    categories,
-    categoriesById,
-    accounts,
-    transfers,
-    settings,
-    currency,
-    selectedPeriod,
-    setSelectedPeriod,
-    updateSettings,
-    deleteTransfer,
-    today,
-    showToast
+    transactions, transactionsById, categories, categoriesById, transfers, accounts,
+    settings, updateSettings, currency, today, selectedPeriod, setSelectedPeriod
   } = useBarya();
 
-  const [searchMode, setSearchMode] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<LogFilterMode>('ALL');
-  const [selectedCategoryId, setSelectedCategoryId] = useState<number | null>(null);
-  const [selectedDateFilter, setSelectedDateFilter] = useState<TimePeriod>('MONTH');
-  const [selectedTypeFilter, setSelectedTypeFilter] = useState<TransactionType>('EXPENSE');
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('ALL');
+  const [categoryFilter, setCategoryFilter] = useState<number | null>(null);
+  const [dateFilter, setDateFilter] = useState<TimePeriod>('MONTH');
+  const [typeFilter, setTypeFilter] = useState<TransactionType>('EXPENSE');
+  const [menu, setMenu] = useState<'filter' | 'mode' | 'period' | null>(null);
+  const [undoing, setUndoing] = useState<Transfer | null>(null);
 
-  const [showFilterMenu, setShowFilterMenu] = useState(false);
-  const [showTimeMenu, setShowTimeMenu] = useState(false);
-  const [showSummaryMenu, setShowSummaryMenu] = useState(false);
+  const monday = settings.startWeekOnMonday;
+  const mode = settings.incomeTracking ? settings.logSummaryMode : 'TOTAL_SPENT';
+  const q = query.trim().toLowerCase();
+  const past = useMemo(() => transactions.filter((t) => t.dateEpochDay <= today), [transactions, today]);
 
-  const accountsById = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
-  const effectiveMode: LogSummaryMode = settings.incomeTracking ? settings.logSummaryMode : 'TOTAL_SPENT';
-
-  // Period totals for Hero
-  const periodTxs = useMemo(
-    () => filterByPeriod(transactions.filter((t) => t.dateEpochDay <= today), selectedPeriod, today, settings.startWeekOnMonday, 0),
-    [transactions, selectedPeriod, today, settings.startWeekOnMonday]
-  );
-
-  const totalExpense = useMemo(
-    () => periodTxs.filter((t) => t.type === 'EXPENSE' && !isLoanEntry(t, categoriesById)).reduce((s, t) => s + t.amount, 0),
-    [periodTxs, categoriesById]
-  );
-  const totalIncome = useMemo(
-    () => periodTxs.filter((t) => t.type === 'INCOME' && !isLoanEntry(t, categoriesById)).reduce((s, t) => s + t.amount, 0),
-    [periodTxs, categoriesById]
-  );
-  const netTotal = totalIncome - totalExpense;
-
-  const upcomingPreviews = useMemo(() => buildUpcomingPreviewList(transactions, today), [transactions, today]);
-
-  const visibleTxs = useMemo(() => {
-    if (filterMode === 'UPCOMING' && !searchMode) return upcomingPreviews;
-    const base =
-      !searchMode && filterMode === 'DATE'
-        ? filterByPeriod(transactions.filter((t) => t.dateEpochDay <= today), selectedDateFilter, today, settings.startWeekOnMonday, 0)
-        : transactions.filter((t) => t.dateEpochDay <= today);
-
-    return base.filter((tx) => {
-      if (searchMode) {
-        if (!searchQuery.trim()) return false;
-        const q = searchQuery.trim().toLowerCase();
-        const catName = categoriesById.get(tx.categoryId)?.name.toLowerCase() ?? '';
-        return tx.note.toLowerCase().includes(q) || catName.includes(q) || tx.amount.toFixed(2).includes(q);
-      }
-      if (filterMode === 'CATEGORY') return selectedCategoryId == null || tx.categoryId === selectedCategoryId;
-      if (filterMode === 'TYPE') return tx.type === selectedTypeFilter;
-      if (filterMode === 'RECURRING') return tx.repeatCycle !== 'NONE' || tx.templateId != null;
-      return true;
-    });
-  }, [transactions, upcomingPreviews, searchMode, searchQuery, filterMode, selectedCategoryId, selectedDateFilter, selectedTypeFilter, categoriesById, today, settings.startWeekOnMonday]);
-
-  const groupedDays = useMemo(() => {
-    const map = new Map<number, { txs: Transaction[]; dayTransfers: typeof transfers }>();
-    for (const tx of visibleTxs) {
-      const g = map.get(tx.dateEpochDay) ?? { txs: [], dayTransfers: [] };
-      g.txs.push(tx);
-      map.set(tx.dateEpochDay, g);
+  const { income, expense } = useMemo(() => {
+    let inc = 0;
+    let exp = 0;
+    for (const t of filterByPeriod(past, selectedPeriod, today, monday)) {
+      if (isLoanEntry(t, categoriesById)) continue;
+      if (t.type === 'INCOME') inc += t.amount;
+      else exp += t.amount;
     }
-    if (!searchMode && (filterMode === 'ALL' || filterMode === 'DATE')) {
-      for (const tr of transfers) {
-        if (tr.dateEpochDay > today) continue;
-        const g = map.get(tr.dateEpochDay) ?? { txs: [], dayTransfers: [] };
-        g.dayTransfers.push(tr);
-        map.set(tr.dateEpochDay, g);
-      }
-    }
-    const entries = Array.from(map.entries());
-    return !searchMode && filterMode === 'UPCOMING'
-      ? entries.sort((a, b) => a[0] - b[0])
-      : entries.sort((a, b) => b[0] - a[0]);
-  }, [visibleTxs, transfers, searchMode, filterMode, today]);
+    return { income: inc, expense: exp };
+  }, [past, selectedPeriod, today, monday, categoriesById]);
 
-  const netText = (list: Transaction[]): string => {
+  const upcoming = useMemo(() => buildUpcomingPreviewList(transactions, today), [transactions, today]);
+
+  const visible = useMemo(() => {
+    if (searching) {
+      if (!q) return [];
+      const maybeAmount = /^[\d.-]+$/.test(q);
+      const maybeDate = /^[\d-]+$/.test(q);
+      return past.filter((t) =>
+        t.note.toLowerCase().includes(q) ||
+        (categoriesById.get(t.categoryId)?.name ?? '').toLowerCase().includes(q) ||
+        (maybeAmount && t.amount.toFixed(2).includes(q)) ||
+        (maybeDate && epochDayToIso(t.dateEpochDay).includes(q)));
+    }
+    switch (filter) {
+      case 'UPCOMING': return upcoming;
+      case 'DATE': return filterByPeriod(past, dateFilter, today, monday);
+      case 'CATEGORY': return past.filter((t) => categoryFilter == null || t.categoryId === categoryFilter);
+      case 'TYPE': return past.filter((t) => t.type === typeFilter);
+      case 'RECURRING': return past.filter((t) => t.repeatCycle !== 'NONE' || t.templateId != null);
+      default: return past;
+    }
+  }, [searching, q, filter, past, upcoming, categoriesById, dateFilter, categoryFilter, typeFilter, today, monday]);
+
+  const visibleTransfers = useMemo(() => {
+    const done = transfers.filter((t) => t.dateEpochDay <= today);
+    if (searching) {
+      return q ? done.filter((t) => `transfer ${nameOf(accounts, t.fromAccountId)} ${nameOf(accounts, t.toAccountId)}`.toLowerCase().includes(q)) : [];
+    }
+    if (filter === 'ALL') return done;
+    if (filter !== 'DATE') return [];
+    const range = periodRange(dateFilter, today, monday);
+    return range ? done.filter((t) => t.dateEpochDay >= range[0] && t.dateEpochDay <= range[1]) : done;
+  }, [transfers, accounts, searching, q, filter, dateFilter, today, monday]);
+
+  const netText = (list: Transaction[]) => {
     const counted = list.filter((t) => !isLoanEntry(t, categoriesById));
     if (!counted.length) return '';
     const net = counted.reduce((s, t) => s + (t.type === 'INCOME' ? t.amount : -t.amount), 0);
     return formatCurrency(net, currency, net > 0.005);
   };
 
-  const heroAmount =
-    effectiveMode === 'TOTAL_SPENT' ? totalExpense : effectiveMode === 'TOTAL_INCOME' ? totalIncome : netTotal;
-  const heroParts = splitCurrency(heroAmount, currency, effectiveMode === 'NET_TOTAL');
-  const activeSummaryMeta = SUMMARY_MODES.find((m) => m.value === effectiveMode) ?? SUMMARY_MODES[0];
-  const activePeriodMeta = TIME_PERIODS.find((p) => p.value === selectedPeriod) ?? TIME_PERIODS[0];
-  const activeFilterMeta = FILTER_MODES.find((f) => f.value === filterMode);
+  const days = useMemo(() => {
+    const map = new Map<number, { items: Transaction[]; moves: Transfer[] }>();
+    const at = (d: number) => {
+      let day = map.get(d);
+      if (!day) map.set(d, (day = { items: [], moves: [] }));
+      return day;
+    };
+    visible.forEach((t) => at(t.dateEpochDay).items.push(t));
+    visibleTransfers.forEach((t) => at(t.dateEpochDay).moves.push(t));
+    const ascending = !searching && filter === 'UPCOMING';
+    return [...map.entries()].sort((a, b) => (ascending ? a[0] - b[0] : b[0] - a[0]));
+  }, [visible, visibleTransfers, searching, filter]);
 
-  const cycleSummary = () => {
-    if (!settings.incomeTracking) return;
-    const next: LogSummaryMode =
-      effectiveMode === 'TOTAL_SPENT' ? 'NET_TOTAL' : effectiveMode === 'NET_TOTAL' ? 'TOTAL_INCOME' : 'TOTAL_SPENT';
-    updateSettings((s) => ({ ...s, logSummaryMode: next }));
-  };
+  // Long histories are drawn in parts, so opening the tab stays quick.
+  const [shownDays, setShownDays] = useState(40);
+  useEffect(() => setShownDays(40), [searching, q, filter, categoryFilter, dateFilter, typeFilter]);
+  useEffect(() => {
+    if (shownDays >= days.length) return;
+    const onScroll = () => {
+      if (window.innerHeight + window.scrollY > document.documentElement.scrollHeight - 1200) setShownDays((n) => n + 40);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [shownDays, days.length]);
 
-  const renderTxRow = (tx: Transaction, isFuture: boolean) => {
-    const cat = categoriesById.get(tx.categoryId);
-    const acc = tx.accountId != null ? accountsById.get(tx.accountId) : null;
-    const editable = transactionsById.get(tx.id) ?? tx;
-    const title = tx.note.trim() || cat?.name || 'Transaction';
-    const subtitle = isFuture
-      ? `${cat?.name ?? 'Scheduled'} · ${formatShortDate(tx.dateEpochDay)}`
-      : acc
-        ? `${cat?.name ?? 'Other'} · ${acc.name}`
-        : cat?.name ?? 'Other';
-    const amountText =
-      (settings.showPlusMinusSign ? (tx.type === 'INCOME' ? '+' : '−') : '') + formatCurrency(tx.amount, currency);
+  const dayTitle = (d: number) =>
+    (Math.abs(d - today) > 1 && epochDayToYmd(d).year !== epochDayToYmd(today).year ? formatFullDate(d) : formatDayHeading(d, today)).toUpperCase();
 
-    return (
-      <button key={`${tx.id}-${tx.dateEpochDay}-${isFuture ? 'f' : 'p'}`} className="tx-row" onClick={() => onEdit(editable)}>
-        <div className="cat-icon" style={{ background: argbToCss(cat?.colorHex ?? 0xFF279AF4, 0.2) }}>
-          <span>{cat?.emoji ?? '📌'}</span>
-          {(tx.repeatCycle !== 'NONE' || tx.templateId != null) && (
-            <div className="repeat-badge">
-              <div className="repeat-badge-inner">
-                <Repeat size={10} strokeWidth={2.5} />
-              </div>
-            </div>
-          )}
-        </div>
+  const edit = (t: Transaction) => onEdit(transactionsById.get(t.id) ?? t);
 
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div
-            style={{
-              fontSize: 17,
-              fontWeight: 500,
-              color: isFuture ? 'var(--text-sub)' : 'var(--text)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis'
-            }}
-          >
-            {title}
-          </div>
-          <div
-            style={{
-              fontSize: 15,
-              fontWeight: 500,
-              color: isFuture ? 'var(--text-lighter)' : 'var(--text-sub)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              marginTop: 1
-            }}
-          >
-            {subtitle}
-          </div>
-        </div>
+  const hero = splitCurrency(mode === 'TOTAL_SPENT' ? expense : mode === 'TOTAL_INCOME' ? income : income - expense, currency, mode === 'NET_TOTAL');
+  const heroLength = hero.prefix.length + hero.digits.length;
+  const setMode = (next: typeof mode) => updateSettings((s) => ({ ...s, logSummaryMode: next }));
+  const showUpcoming = !searching && filter === 'ALL' && settings.showUpcomingLogs && upcoming.length > 0;
 
-        <div
-          className="tnum"
-          style={{
-            fontSize: 17,
-            fontWeight: 600,
-            color: isFuture ? 'var(--text-sub)' : tx.type === 'INCOME' ? 'var(--income)' : 'var(--text)',
-            flexShrink: 0
-          }}
-        >
-          {amountText}
-        </div>
-      </button>
-    );
-  };
+  const centered = (node: React.ReactNode) => (
+    <div style={{ minHeight: 'calc(100dvh - 64px - env(safe-area-inset-top, 0px))', paddingBottom: 'calc(72px + env(safe-area-inset-bottom, 0px))', display: 'flex', alignItems: 'center' }}>{node}</div>
+  );
 
   return (
-    <div style={{ minHeight: '100dvh', paddingBottom: 112 }}>
-      {/* Exact 1:1 Dime Top Header Row */}
-      <div className="row" style={{ padding: '16px 16px 4px', gap: 8 }}>
-        {searchMode ? (
-          <div className="glass-capsule" style={{ flex: 1, height: 44, padding: '0 14px' }}>
-            <Search size={18} />
-            <input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search logs..."
-              autoFocus
-              style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 17 }}
-            />
-            {searchQuery && (
-              <button onClick={() => setSearchQuery('')} aria-label="Clear">
-                <X size={16} color="var(--text-sub)" />
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <button className="glass-circle" onClick={() => setSearchMode(true)} aria-label="Search">
-              <Search size={19} />
-            </button>
-            <div style={{ flex: 1, display: 'flex', justifyContent: 'center' }}>
-              {filterMode !== 'ALL' && activeFilterMeta && (
-                <button
-                  className="glass-capsule"
-                  style={{ height: 44, fontSize: 16 }}
-                  onClick={() => { setFilterMode('ALL'); setSelectedCategoryId(null); }}
-                >
-                  <span>{activeFilterMeta.tag}</span>
-                  <X size={14} color="var(--text-sub)" />
+    <div>
+      <div className="dime-top-bar">
+        <div className="row" style={{ gap: 8, padding: '16px 16px 4px' }}>
+          {searching ? (
+            <label className="dime-glass row" style={{ flex: 1, height: 44, borderRadius: 999, padding: '0 4px 0 12px', gap: 12 }}>
+              <DimeIcon name="ic_search" size={20} />
+              <input
+                autoFocus
+                className="dime-bare-input"
+                style={{ flex: 1, fontSize: 17, fontWeight: 400, height: 42 }}
+                placeholder="Search"
+                aria-label="Search logs"
+                enterKeyHint="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query && (
+                <button type="button" aria-label="Clear search" onClick={() => setQuery('')} style={{ width: 40, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <DimeIcon name="ic_sf_xmark_circle_fill" size={17} color="var(--subtitle-text)" />
                 </button>
               )}
-            </div>
-          </>
-        )}
-
-        <div style={{ position: 'relative' }}>
-          <button
-            className="glass-circle"
-            style={
-              !searchMode && filterMode !== 'ALL'
-                ? { background: 'color-mix(in srgb, var(--text) 20%, transparent)' }
-                : undefined
-            }
-            onClick={() => {
-              if (searchMode) {
-                setSearchMode(false);
-                setSearchQuery('');
-              } else {
-                setShowFilterMenu((v) => !v);
-              }
-            }}
-            aria-label={searchMode ? 'Close search' : 'Filter'}
-          >
-            {searchMode ? <X size={19} /> : <SlidersHorizontal size={18} />}
-          </button>
-
-          {showFilterMenu && (
+            </label>
+          ) : (
             <>
-              <div className="popover-backdrop" onClick={() => setShowFilterMenu(false)} />
-              <div className="popover-menu" style={{ right: 0, top: 50 }}>
-                {FILTER_MODES.map((m) => {
-                  if (m.value === 'TYPE' && !settings.incomeTracking) return null;
-                  return (
-                    <button
-                      key={m.value}
-                      className="popover-row"
-                      onClick={() => {
-                        setFilterMode(m.value);
-                        if (m.value === 'CATEGORY' && selectedCategoryId == null) {
-                          setSelectedCategoryId(categories[0]?.id ?? null);
-                        }
-                        setShowFilterMenu(false);
-                      }}
-                    >
-                      <span>{m.label}</span>
-                      {filterMode === m.value && <Check size={16} />}
-                    </button>
-                  );
-                })}
+              <DimeGlassCircleButton icon="ic_search" label="Search" onClick={() => setSearching(true)} />
+              <div style={{ flex: 1, display: 'flex', justifyContent: 'center' }}>
+                {filter !== 'ALL' && (
+                  <button
+                    type="button"
+                    aria-label="Remove filter"
+                    className="dime-glass row pressable"
+                    style={{ height: 44, borderRadius: 999, padding: '0 16px', gap: 12, fontSize: 17, fontWeight: 500 }}
+                    onClick={() => { setFilter('ALL'); setCategoryFilter(null); }}
+                  >
+                    {FILTERS.find(([f]) => f === filter)![2]}
+                    <DimeIcon name="ic_sf_xmark" size={12} color="var(--subtitle-text)" />
+                  </button>
+                )}
               </div>
             </>
           )}
+          <div>
+            <DimeGlassCircleButton
+              icon={searching ? 'ic_sf_xmark' : 'ic_filter'}
+              label={searching ? 'Close search' : 'Filter logs'}
+              containerColor={!searching && filter !== 'ALL' ? 'color-mix(in srgb, var(--primary-text) 25%, transparent)' : undefined}
+              onClick={() => {
+                if (!searching) return setMenu('filter');
+                setSearching(false);
+                setQuery('');
+              }}
+            />
+            {menu === 'filter' && (
+              <GlassPopoverMenu align="end" onDismiss={() => setMenu(null)}>
+                {FILTERS.filter(([f]) => f !== 'TYPE' || settings.incomeTracking).map(([f, label]) => (
+                  <GlassPopoverRow
+                    key={f}
+                    title={label}
+                    selected={filter === f}
+                    onClick={() => {
+                      setFilter(f);
+                      if (f === 'CATEGORY' && categoryFilter == null) setCategoryFilter(categories[0]?.id ?? null);
+                      setMenu(null);
+                    }}
+                  />
+                ))}
+              </GlassPopoverMenu>
+            )}
+          </div>
         </div>
+
+        {!searching && (filter === 'CATEGORY' || filter === 'DATE' || filter === 'TYPE') && (
+          <div className="hscroll" style={{ padding: '4px 16px' }}>
+            {filter === 'CATEGORY' && categories.map((c) => (
+              <DimeChoicePill key={c.id} label={`${c.emoji} ${c.name}`} selected={categoryFilter === c.id} onClick={() => setCategoryFilter(c.id)} />
+            ))}
+            {filter === 'DATE' && PERIODS.filter((p) => p.key !== 'ALL').map((p) => (
+              <DimeChoicePill key={p.key} label={p.label} selected={dateFilter === p.key} onClick={() => setDateFilter(p.key)} />
+            ))}
+            {filter === 'TYPE' && <GlassSegmentedPicker value={typeFilter} options={TYPE_OPTIONS} onSelect={setTypeFilter} />}
+          </div>
+        )}
       </div>
 
-      {/* Supplemental Filter Strip */}
-      {!searchMode && (filterMode === 'CATEGORY' || filterMode === 'DATE' || filterMode === 'TYPE') && (
-        <div className="hscroll" style={{ padding: '6px 16px' }}>
-          {filterMode === 'CATEGORY' &&
-            categories.map((cat) => (
-              <button
-                key={cat.id}
-                className={`pill ${selectedCategoryId === cat.id ? 'active' : ''}`}
-                style={{ flexShrink: 0 }}
-                onClick={() => setSelectedCategoryId(cat.id)}
-              >
-                {cat.emoji} {cat.name}
-              </button>
-            ))}
-          {filterMode === 'DATE' &&
-            TIME_PERIODS.slice(0, 4).map((p) => (
-              <button
-                key={p.value}
-                className={`pill ${selectedDateFilter === p.value ? 'active' : ''}`}
-                style={{ flexShrink: 0 }}
-                onClick={() => setSelectedDateFilter(p.value)}
-              >
-                {p.label}
-              </button>
-            ))}
-          {filterMode === 'TYPE' && (
-            <div className="glass-seg">
-              <button className={`glass-seg-item ${selectedTypeFilter === 'EXPENSE' ? 'active' : ''}`} onClick={() => setSelectedTypeFilter('EXPENSE')}>
-                Expense
-              </button>
-              <button className={`glass-seg-item ${selectedTypeFilter === 'INCOME' ? 'active' : ''}`} onClick={() => setSelectedTypeFilter('INCOME')}>
-                Income
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Empty States */}
-      {transactions.length === 0 && transfers.length === 0 && !searchMode ? (
-        <div style={{ minHeight: '68dvh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-sub)' }}>
-          <Inbox size={44} strokeWidth={1.6} />
-          <div style={{ fontSize: 19, fontWeight: 600, color: 'var(--text-sub)' }}>No transactions yet</div>
-          <button className="pill active" style={{ marginTop: 6 }} onClick={onAdd}>Add Transaction</button>
-        </div>
-      ) : searchMode && !searchQuery.trim() ? (
-        <div style={{ minHeight: '60dvh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-sub)' }}>
-          <Search size={40} strokeWidth={1.6} />
-          <div style={{ fontSize: 18, fontWeight: 600 }}>Search by note, category, or amount</div>
-        </div>
+      {transactions.length === 0 && transfers.length === 0 && !searching ? (
+        centered(<DimeEmptyState icon="ic_sf_tray" title="No logs yet" />)
+      ) : searching && !q ? (
+        centered(<DimeEmptyState icon="ic_search" title="Search by note, category, amount or date" />)
       ) : (
-        <div style={{ padding: '4px 20px 0' }}>
-          {/* Exact 1:1 Dime Centered LogInsightsView Hero */}
-          {!searchMode && filterMode === 'ALL' && (
-            <div
-              style={{
-                minHeight: 225,
-                paddingBottom: 20,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center'
-              }}
-            >
-              <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                <div style={{ position: 'relative' }}>
+        <div style={{ padding: '4px 20px var(--tab-clearance)' }}>
+          {!searching && filter === 'ALL' && (
+            <div style={{ minHeight: 225, paddingBottom: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
+              <div className="row" style={{ gap: 8 }}>
+                <div>
                   <button
-                    style={{ fontSize: 20, fontWeight: 500, color: 'var(--text-sub)', padding: '4px' }}
-                    onClick={() => settings.incomeTracking && setShowSummaryMenu((v) => !v)}
+                    type="button"
+                    disabled={!settings.incomeTracking}
+                    onClick={() => setMenu('mode')}
+                    style={{ padding: 4, borderRadius: 999, fontSize: 20, fontWeight: 500, color: 'var(--subtitle-text)' }}
                   >
-                    {activeSummaryMeta.heading}
+                    {SUMMARY_MODES.find((m) => m.key === mode)!.heading}
                   </button>
-                  {showSummaryMenu && (
-                    <>
-                      <div className="popover-backdrop" onClick={() => setShowSummaryMenu(false)} />
-                      <div className="popover-menu" style={{ left: 0, top: 38 }}>
-                        {SUMMARY_MODES.map((m) => (
-                          <button
-                            key={m.value}
-                            className="popover-row"
-                            onClick={() => {
-                              updateSettings((s) => ({ ...s, logSummaryMode: m.value }));
-                              setShowSummaryMenu(false);
-                            }}
-                          >
-                            <span>{m.menuLabel}</span>
-                            {effectiveMode === m.value && <Check size={16} />}
-                          </button>
-                        ))}
-                      </div>
-                    </>
+                  {menu === 'mode' && (
+                    <GlassPopoverMenu onDismiss={() => setMenu(null)}>
+                      {SUMMARY_MODES.map((m) => (
+                        <GlassPopoverRow key={m.key} title={m.menu} selected={m.key === mode} onClick={() => { setMode(m.key); setMenu(null); }} />
+                      ))}
+                    </GlassPopoverMenu>
                   )}
                 </div>
-
-                <div style={{ position: 'relative' }}>
-                  <button className="glass-capsule" style={{ fontSize: 19, height: 38 }} onClick={() => setShowTimeMenu((v) => !v)}>
-                    <span>{activePeriodMeta.dimeSubtitle}</span>
-                    <ChevronsUpDown size={15} color="var(--text-sub)" />
-                  </button>
-                  {showTimeMenu && (
-                    <>
-                      <div className="popover-backdrop" onClick={() => setShowTimeMenu(false)} />
-                      <div className="popover-menu" style={{ left: 0, top: 44 }}>
-                        {TIME_PERIODS.map((p) => (
-                          <button
-                            key={p.value}
-                            className="popover-row"
-                            onClick={() => {
-                              setSelectedPeriod(p.value);
-                              setShowTimeMenu(false);
-                            }}
-                          >
-                            <span>{p.dimeSubtitle}</span>
-                            {selectedPeriod === p.value && <Check size={16} />}
-                          </button>
-                        ))}
-                      </div>
-                    </>
+                <div>
+                  <GlassCapsuleButton
+                    title={PERIODS.find((p) => p.key === selectedPeriod)!.subtitle}
+                    trailingIcon="ic_sf_chevron_up_chevron_down"
+                    fontSize={20}
+                    onClick={() => setMenu('period')}
+                  />
+                  {menu === 'period' && (
+                    <GlassPopoverMenu onDismiss={() => setMenu(null)}>
+                      {PERIODS.map((p) => (
+                        <GlassPopoverRow key={p.key} title={p.subtitle} selected={p.key === selectedPeriod} onClick={() => { setSelectedPeriod(p.key); setMenu(null); }} />
+                      ))}
+                    </GlassPopoverMenu>
                   )}
                 </div>
               </div>
-
-              <button className="dual-amount" style={{ fontSize: 62, fontWeight: 500, letterSpacing: -1.4 }} onClick={cycleSummary}>
-                <span className="dual-prefix">{heroParts.prefix}</span>
-                <span>{heroParts.digits}</span>
-              </button>
-
-              {effectiveMode === 'NET_TOTAL' && (totalIncome > 0 || totalExpense > 0) && (
-                <div className="row tnum" style={{ gap: 10, marginTop: 6, fontSize: 19, fontWeight: 500 }}>
-                  <span style={{ color: 'var(--income)' }}>{formatCurrency(totalIncome, currency, true)}</span>
-                  <div style={{ width: 1.7, height: 15, background: 'var(--outline)', borderRadius: 2 }} />
-                  <span style={{ color: 'var(--danger)' }}>{formatCurrency(-totalExpense, currency)}</span>
+              <DimeDualAmountText
+                prefix={hero.prefix}
+                digits={hero.digits}
+                fontSize={heroLength <= 8 ? 65 : heroLength <= 10 ? 54 : heroLength <= 13 ? 42 : 32}
+                fontWeight={400}
+                style={{ lineHeight: 1.2 }}
+                onClick={() => settings.incomeTracking && setMode(mode === 'TOTAL_SPENT' ? 'NET_TOTAL' : mode === 'NET_TOTAL' ? 'TOTAL_INCOME' : 'TOTAL_SPENT')}
+              />
+              {mode === 'NET_TOTAL' && (income > 0 || expense > 0) && (
+                <div className="row" style={{ gap: 8, paddingBottom: 12, fontSize: 20, fontWeight: 500 }}>
+                  <span style={{ color: 'var(--income-green)' }}>{formatCurrency(income, currency, true)}</span>
+                  <span style={{ width: 1.7, height: 15, borderRadius: 9, background: 'var(--outline)' }} />
+                  <span style={{ color: 'var(--alert-red)' }}>{formatCurrency(-expense, currency)}</span>
                 </div>
               )}
             </div>
           )}
 
-          {/* Upcoming Section */}
-          {!searchMode && filterMode === 'ALL' && settings.showUpcomingLogs && upcomingPreviews.length > 0 && (
-            <div style={{ marginBottom: 16 }}>
-              <div className="day-header">
-                <div className="day-header-row">
-                  <span>UPCOMING</span>
-                  <span className="tnum">{netText(upcomingPreviews)}</span>
-                </div>
-                <div className="day-header-rule" />
-              </div>
-              {upcomingPreviews.map((tx) => renderTxRow(tx, true))}
-            </div>
+          {showUpcoming && (
+            <section style={{ marginBottom: 20 }}>
+              <DayHeader title="UPCOMING" total={netText(upcoming)} style={{ padding: '12px 10px 0' }} />
+              {upcoming.map((t) => (
+                <EntryRow key={`${t.templateId ?? t.id}_${t.dateEpochDay}`} tx={t} future onClick={() => edit(t)} />
+              ))}
+            </section>
           )}
 
-          {/* Day-Grouped Flat Rows */}
-          {groupedDays.map(([epochDay, { txs, dayTransfers }]) => {
-            const sortedTxs = [...txs].sort((a, b) => b.createdAtMillis - a.createdAtMillis);
-            const isFuture = epochDay > today;
-            return (
-              <div key={epochDay} style={{ marginBottom: 10 }}>
-                <div className="day-header">
-                  <div className="day-header-row">
-                    <span>{dimeDayHeaderText(epochDay, today)}</span>
-                    <span className="tnum">{netText(sortedTxs)}</span>
-                  </div>
-                  <div className="day-header-rule" />
-                </div>
-
-                {sortedTxs.map((tx) => renderTxRow(tx, isFuture))}
-
-                {dayTransfers.map((tr) => {
-                  const from = accountsById.get(tr.fromAccountId)?.name ?? 'Account';
-                  const to = accountsById.get(tr.toAccountId)?.name ?? 'Account';
-                  return (
-                    <button
-                      key={`tr-${tr.id}`}
-                      className="tx-row"
-                      onClick={() => {
-                        if (window.confirm(`Undo transfer ${from} → ${to} (${formatCurrency(tr.amount, currency)})?`)) {
-                          deleteTransfer(tr.id);
-                          showToast('Transfer undone');
-                        }
-                      }}
-                    >
-                      <div className="cat-icon" style={{ background: 'var(--bg-secondary)' }}>
-                        <ArrowLeftRight size={18} />
-                      </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 17, fontWeight: 500 }}>{from} → {to}</div>
-                        <div style={{ fontSize: 15, fontWeight: 500, color: 'var(--text-sub)' }}>Transfer</div>
-                      </div>
-                      <div className="tnum" style={{ fontSize: 17, fontWeight: 600 }}>
-                        {formatCurrency(tr.amount, currency)}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
+          {days.length === 0 && !showUpcoming ? (
+            <DimeEmptyState
+              icon="ic_sf_tray"
+              title={filter === 'UPCOMING' ? 'No upcoming logs' : 'No logs yet'}
+              actionLabel={filter === 'ALL' ? 'Add Transaction' : undefined}
+              onAction={onAdd}
+            />
+          ) : (
+            days.slice(0, shownDays).map(([day, { items, moves }]) => (
+              <section key={day} style={{ marginBottom: 20 }}>
+                <DayHeader title={dayTitle(day)} total={netText(items)} style={{ padding: '12px 10px 0' }} />
+                {items.map((t) => <EntryRow key={t.id} tx={t} future={day > today} onClick={() => edit(t)} />)}
+                {moves.map((t) => (
+                  <TransactionRow
+                    key={`move_${t.id}`}
+                    title={`${nameOf(accounts, t.fromAccountId)} → ${nameOf(accounts, t.toAccountId)}`}
+                    subtitle="Transfer"
+                    amount={formatCurrency(t.amount, currency)}
+                    amountColor="var(--subtitle-text)"
+                    icon={<CategoryIcon transfer />}
+                    onClick={() => setUndoing(t)}
+                  />
+                ))}
+              </section>
+            ))
+          )}
         </div>
       )}
+
+      {undoing && <UndoTransferDialog transfer={undoing} onDismiss={() => setUndoing(null)} />}
     </div>
   );
 };

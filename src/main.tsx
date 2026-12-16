@@ -4,8 +4,13 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App';
 import './styles.css';
 
-// Register offline-first Service Worker
-registerSW({ immediate: true });
+// Register offline-first Service Worker and immediately activate updates
+const updateSW = registerSW({
+  immediate: true,
+  onNeedRefresh() {
+    updateSW(true);
+  }
+});
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

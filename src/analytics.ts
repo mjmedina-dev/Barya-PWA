@@ -75,8 +75,8 @@ export function addYearsEpochDay(epochDay: number, years: number): number {
   return ymdToEpochDay(ny, month, nd);
 }
 
-const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function formatShortDate(epochDay: number): string {
@@ -112,7 +112,10 @@ export function formatCycleRange(start: number, end: number): string {
 
 export function roundToCents(amount: number): number {
   if (!Number.isFinite(amount)) return 0;
-  return Math.round((amount + Number.EPSILON) * 100) / 100;
+  // Halves round away from zero, on the shortest decimal form (as BigDecimal.valueOf does on Android).
+  const cents = Math.round(Number(`${Math.abs(amount)}e2`));
+  const value = Number.isFinite(cents) ? cents / 100 : Math.round(Math.abs(amount) * 100) / 100;
+  return amount < 0 ? -value || 0 : value;
 }
 
 export function splitCurrency(amount: number, currency: CurrencyOption, signed = false): { prefix: string; digits: string } {
@@ -133,9 +136,34 @@ export function formatCurrency(amount: number, currency: CurrencyOption, signed 
 }
 
 export function groupThousands(text: string): string {
-  return text.replace(/(?<![.,\d])\d{4,}/g, (match) =>
-    match.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  // No lookbehind: iOS before 16.4 can't parse it.
+  return text.replace(/([.,]?)(\d+)/g, (_m, mark: string, digits: string) =>
+    mark ? mark + digits : digits.replace(/\B(?=(\d{3})+$)/g, ',')
   );
+}
+
+/** A stored amount as an amount field shows it: "1250.5", "40", "". */
+export function amountInputText(amount: number): string {
+  if (!Number.isFinite(amount)) return '';
+  const plain = roundToCents(amount).toFixed(2);
+  return plain.replace(/0+$/, '').replace(/\.$/, '');
+}
+
+export function isAmountInput(text: string, allowNegative = false): boolean {
+  return text === '' || (allowNegative ? /^-?\d*[.,]?\d{0,2}$/ : /^\d*[.,]?\d{0,2}$/).test(text);
+}
+
+export function parseAmountInput(text: string): number | null {
+  const t = text.replace(',', '.');
+  if (!/\d/.test(t)) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function formatOrdinalDay(day: number): string {
+  const mod100 = day % 100;
+  const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] ?? 'th';
+  return `${day}${suffix}`;
 }
 
 // ---- Calculator ----
@@ -520,9 +548,10 @@ export function applyDebtPayment(debt: Debt, paymentAmount: number): Debt {
   };
 }
 
-export function reopenedPaidAmount(debt: Debt): number {
+export function reopenedPaidAmount(debt: Debt, loggedSettlingPayment: number | null = null): number {
   const before = debt.paidBeforeSettle;
   if (before != null && before < debt.totalAmount - 0.005) return Math.max(0, before);
+  if (loggedSettlingPayment != null) return Math.max(0, roundToCents(debt.paidAmount - loggedSettlingPayment));
   return 0;
 }
 
@@ -578,7 +607,7 @@ export function findDueRecurringInstances(existing: Transaction[], today: number
       latestByRoot.get(root.id) ?? -Infinity
     );
     let safety = 0;
-    while (safety++ < 500) {
+    while (safety++ < 5000) {
       const next = nextRecurringDate(root, cursor);
       if (next == null || next > today) break;
       cursor = next;
@@ -597,10 +626,68 @@ export function findDueRecurringInstances(existing: Transaction[], today: number
           accountId: root.accountId ?? null
         });
       }
-      rootUpdates.set(root.id, next);
+    }
+    if (root.dateEpochDay <= today && root.lastGeneratedEpochDay !== today && (cursor > root.dateEpochDay || root.lastGeneratedEpochDay != null)) {
+      rootUpdates.set(root.id, Math.max(today, root.lastGeneratedEpochDay ?? -Infinity));
     }
   }
   return { generated, rootUpdates };
+}
+
+/** Charge dates of [root] after [after], up to [until]. */
+export function recurringDatesBetween(root: Transaction, after: number, until: number, maxCount = 5000): number[] {
+  const out: number[] = [];
+  let next = nextRecurringDate(root, after);
+  while (next != null && next <= until && out.length < maxCount) {
+    out.push(next);
+    next = nextRecurringDate(root, next);
+  }
+  return out;
+}
+
+export function chargesBetween(root: Transaction, from: number, to: number): number {
+  const first = root.dateEpochDay >= from && root.dateEpochDay <= to ? 1 : 0;
+  return first + recurringDatesBetween(root, from - 1, to).length;
+}
+
+/** A repeating entry's next charge: its first one after the last that was logged, or today onwards. */
+export function nextCharge(root: Transaction, today: number): number {
+  if (root.dateEpochDay > today) return root.dateEpochDay;
+  return nextRecurringDate(root, Math.max(root.lastGeneratedEpochDay ?? root.dateEpochDay, today - 1)) ?? root.dateEpochDay;
+}
+
+/** What saving [tx], an instance of a series, does to it and to its [root] (null = root unchanged). */
+export function repeatEdit(tx: Transaction, root: Transaction | null, today: number): [Transaction, Transaction | null] {
+  if (tx.templateId == null || !tx.id) return [tx, null];
+  if (root && root.repeatCycle !== 'NONE') {
+    const entry: Transaction = { ...tx, repeatCycle: 'NONE', lastGeneratedEpochDay: null };
+    if (tx.repeatCycle === root.repeatCycle) return [entry, null];
+    return [entry, {
+      ...root,
+      repeatCycle: tx.repeatCycle,
+      lastGeneratedEpochDay: Math.max(root.lastGeneratedEpochDay ?? root.dateEpochDay, today)
+    }];
+  }
+  if (tx.repeatCycle === 'NONE') return [tx, null];
+  return [{ ...tx, templateId: null, lastGeneratedEpochDay: Math.max(tx.dateEpochDay, today) }, null];
+}
+
+/** The likely total by [end], or null when there is too little to go on. */
+export function forecastSpending(
+  expenses: Transaction[], all: Transaction[], trackedFrom: number, today: number, end: number
+): number | null {
+  const elapsed = today - trackedFrom + 1;
+  if (expenses.length < 3 || elapsed <= 2) return null;
+  const daysLeft = Math.max(0, end - today);
+  const sum = (list: Transaction[]) => list.reduce((s, t) => s + t.amount, 0);
+  const dayToDay = sum(expenses.filter((t) => t.templateId == null && t.repeatCycle === 'NONE'));
+  let coming = 0;
+  for (const t of all) {
+    if (t.type !== 'EXPENSE') continue;
+    if (t.repeatCycle !== 'NONE' && t.templateId == null) coming += chargesBetween(t, today + 1, end) * t.amount;
+    else if (t.dateEpochDay > today && t.dateEpochDay <= end) coming += t.amount;
+  }
+  return sum(expenses) + (dayToDay / elapsed) * daysLeft + coming;
 }
 
 export function buildUpcomingPreviewList(allTransactions: Transaction[], today: number): Transaction[] {

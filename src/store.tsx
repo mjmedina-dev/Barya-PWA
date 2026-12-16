@@ -28,6 +28,7 @@ import {
   findDueRecurringInstances,
   parseCsvImport,
   reopenedPaidAmount,
+  repeatEdit,
   roundToCents,
   todayEpochDay
 } from './analytics';
@@ -75,7 +76,7 @@ interface BaryaContextValue {
   saveDebt: (d: Omit<Debt, 'id'> & { id?: number }, alsoLogTx?: boolean, accountId?: number | null) => void;
   recordDebtPayment: (debt: Debt, amount: number, alsoLogTx: boolean, accountId?: number | null) => void;
   reopenDebt: (debt: Debt) => void;
-  deleteDebt: (id: number) => void;
+  deleteDebt: (id: number, removeLinked?: boolean) => void;
   saveAccount: (a: Omit<Account, 'id'> & { id?: number }) => void;
   deleteAccount: (id: number) => void;
   moveMoney: (fromId: number, toId: number, amount: number) => Transfer | null;
@@ -94,10 +95,35 @@ interface BaryaContextValue {
   clearAllData: () => void;
 }
 
+/** Newest first, the order Android reads entries in. */
+function sortTransactions(txs: Transaction[]): Transaction[] {
+  return [...txs].sort((a, b) => b.dateEpochDay - a.dateEpochDay || b.createdAtMillis - a.createdAtMillis || b.id - a.id);
+}
+
+/** Adds the repeating entries that have come due by [today]. */
+function withDueRecurring(state: PersistedState, today: number): PersistedState {
+  const { generated, rootUpdates } = findDueRecurringInstances(state.transactions, today);
+  if (!generated.length && !rootUpdates.size) return state;
+  let nextId = state.nextId;
+  const txs = state.transactions.map((t) =>
+    rootUpdates.has(t.id) ? { ...t, lastGeneratedEpochDay: rootUpdates.get(t.id) } : t
+  );
+  for (const g of generated) txs.push({ ...g, id: nextId++ });
+  return { ...state, transactions: sortTransactions(txs), nextId };
+}
+
+const nearly = (a: number, b: number) => Math.abs(a - b) < 0.005;
+
 const BaryaContext = createContext<BaryaContextValue | null>(null);
 
 export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, setState] = useState<PersistedState>(() => createInitialState());
+  const [state, setReactState] = useState<PersistedState>(() => createInitialState());
+  // Mirror of the latest state, so an action's result is known as soon as it returns.
+  const stateRef = useRef(state);
+  const setState = (next: PersistedState | ((prev: PersistedState) => PersistedState)) => {
+    stateRef.current = typeof next === 'function' ? next(stateRef.current) : next;
+    setReactState(stateRef.current);
+  };
   const [ready, setReady] = useState(false);
   const [today, setToday] = useState(() => todayEpochDay());
   const [selectedPeriod, setSelectedPeriod] = useState<TimePeriod>('TODAY');
@@ -107,7 +133,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const showToast = (message: string, undo?: () => void) => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     setToast({ message, undo });
-    toastTimer.current = window.setTimeout(() => setToast(null), undo ? 5000 : 2800);
+    toastTimer.current = window.setTimeout(() => setToast(null), undo ? 10_000 : 4000);
   };
   const clearToast = () => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -120,17 +146,9 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     loadPersistedState().then((loaded) => {
       if (!mounted) return;
       const t = todayEpochDay();
-      const { generated, rootUpdates } = findDueRecurringInstances(loaded.transactions, t);
-      if (generated.length > 0 || rootUpdates.size > 0) {
-        let nextId = loaded.nextId;
-        const updatedTxs = loaded.transactions.map((tx) =>
-          rootUpdates.has(tx.id) ? { ...tx, lastGeneratedEpochDay: rootUpdates.get(tx.id) } : tx
-        );
-        for (const g of generated) updatedTxs.push({ ...g, id: nextId++ });
-        loaded = { ...loaded, transactions: updatedTxs, nextId };
-        savePersistedState(loaded);
-      }
-      setState(loaded);
+      const due = withDueRecurring(loaded, t);
+      if (due !== loaded) savePersistedState(due);
+      setState({ ...due, transactions: sortTransactions(due.transactions) });
       setToday(t);
       setReady(true);
     });
@@ -140,14 +158,21 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Midnight / visibility date refresh
   useEffect(() => {
     const onVis = () => {
-      if (document.visibilityState === 'visible') {
+      if (ready && document.visibilityState === 'visible') {
         const t = todayEpochDay();
-        if (t !== today) setToday(t);
+        if (t !== today) {
+          setToday(t);
+          setState((prev) => withDueRecurring(prev, t));
+        }
       }
     };
     document.addEventListener('visibilitychange', onVis);
-    return () => document.removeEventListener('visibilitychange', onVis);
-  }, [today]);
+    const timer = window.setInterval(onVis, 60_000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(timer);
+    };
+  }, [today, ready]);
 
   // Persist on state changes
   const isFirstSave = useRef(true);
@@ -223,40 +248,33 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => {
       let nextId = prev.nextId;
       let txs = [...prev.transactions];
-      if (tx.id && tx.id > 0) {
-        txs = txs.map((t) => (t.id === tx.id ? { ...t, ...tx, id: t.id, amount: roundToCents(tx.amount) } : t));
+      const amount = roundToCents(tx.amount);
+      const old = tx.id ? txs.find((t) => t.id === tx.id) : undefined;
+      if (old) {
+        const root = old.templateId != null ? txs.find((t) => t.id === old.templateId) ?? null : null;
+        const [entry, newRoot] = repeatEdit({ ...old, ...tx, id: old.id, amount, createdAtMillis: old.createdAtMillis }, root, today);
+        txs = txs.map((t) => (t.id === entry.id ? entry : newRoot && t.id === newRoot.id ? newRoot : t));
       } else {
-        const created: Transaction = {
-          ...tx,
-          id: nextId++,
-          amount: roundToCents(tx.amount),
-          createdAtMillis: tx.createdAtMillis ?? Date.now()
-        };
-        txs = [created, ...txs];
+        // Never older than the day's latest entry, so a new one always lands on top of its day.
+        const latest = txs.reduce((m, t) => (t.dateEpochDay === tx.dateEpochDay ? Math.max(m, t.createdAtMillis + 1) : m), 0);
+        txs.push({ ...tx, id: nextId++, amount, createdAtMillis: Math.max(tx.createdAtMillis ?? Date.now(), latest) });
       }
-      const { generated, rootUpdates } = findDueRecurringInstances(txs, today);
-      if (generated.length || rootUpdates.size) {
-        txs = txs.map((t) => (rootUpdates.has(t.id) ? { ...t, lastGeneratedEpochDay: rootUpdates.get(t.id) } : t));
-        for (const g of generated) txs.push({ ...g, id: nextId++ });
-      }
-      return { ...prev, transactions: txs, nextId };
+      return withDueRecurring({ ...prev, transactions: sortTransactions(txs), nextId }, today);
     });
   };
 
   const deleteTransaction = (id: number): Transaction | null => {
-    let removed: Transaction | null = null;
-    setState((prev) => {
-      removed = prev.transactions.find((t) => t.id === id) ?? null;
-      return { ...prev, transactions: prev.transactions.filter((t) => t.id !== id) };
-    });
+    const removed = stateRef.current.transactions.find((t) => t.id === id) ?? null;
+    setState((prev) => ({ ...prev, transactions: prev.transactions.filter((t) => t.id !== id) }));
     return removed;
   };
 
   const restoreTransaction = (tx: Transaction) => {
-    setState((prev) => ({
-      ...prev,
-      transactions: prev.transactions.some((t) => t.id === tx.id) ? prev.transactions : [tx, ...prev.transactions]
-    }));
+    setState((prev) =>
+      prev.transactions.some((t) => t.id === tx.id)
+        ? prev
+        : { ...prev, transactions: sortTransactions([tx, ...prev.transactions]) }
+    );
   };
 
   const stopRepeating = (rootId: number) => {
@@ -267,15 +285,12 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const addCategory = (cat: Omit<Category, 'id'>): number => {
-    let createdId = 0;
-    setState((prev) => {
-      createdId = prev.nextId;
-      return {
-        ...prev,
-        categories: [...prev.categories, { ...cat, id: createdId, name: cat.name.trim() }],
-        nextId: prev.nextId + 1
-      };
-    });
+    const createdId = stateRef.current.nextId;
+    setState((prev) => ({
+      ...prev,
+      categories: [...prev.categories, { ...cat, id: createdId, name: cat.name.trim() }],
+      nextId: createdId + 1
+    }));
     return createdId;
   };
 
@@ -287,8 +302,9 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const deleteCategory = (id: number): boolean => {
-    const target = state.categories.find((c) => c.id === id);
-    if (!target || target.systemKey) return false;
+    const now = stateRef.current;
+    const target = now.categories.find((c) => c.id === id);
+    if (!target || target.systemKey || now.transactions.some((t) => t.categoryId === id)) return false;
     setState((prev) => ({
       ...prev,
       categories: prev.categories.filter((c) => c.id !== id),
@@ -300,16 +316,18 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const saveBudget: BaryaContextValue['saveBudget'] = (b) => {
     setState((prev) => {
       const limitAmount = roundToCents(b.limitAmount);
-      if (b.id && b.id > 0) {
-        return { ...prev, budgets: prev.budgets.map((x) => (x.id === b.id ? { ...b, id: x.id, limitAmount } : x)) };
+      // One budget per category (and one overall): saving a second replaces the first in place.
+      const category = b.categoryId ?? null;
+      const target = b.id || prev.budgets.find((x) => (x.categoryId ?? null) === category)?.id;
+      if (target) {
+        return {
+          ...prev,
+          budgets: prev.budgets
+            .filter((x) => x.id === target || (x.categoryId ?? null) !== category)
+            .map((x) => (x.id === target ? { ...b, id: x.id, limitAmount } : x))
+        };
       }
-      // Replace existing overall budget if adding another overall budget
-      const filtered = b.categoryId == null ? prev.budgets.filter((x) => x.categoryId != null) : prev.budgets.filter((x) => x.categoryId !== b.categoryId);
-      return {
-        ...prev,
-        budgets: [...filtered, { ...b, id: prev.nextId, limitAmount }],
-        nextId: prev.nextId + 1
-      };
+      return { ...prev, budgets: [...prev.budgets, { ...b, id: prev.nextId, limitAmount }], nextId: prev.nextId + 1 };
     });
   };
 
@@ -378,7 +396,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      return { ...prev, debts, transactions, nextId };
+      return { ...prev, debts, transactions: sortTransactions(transactions), nextId };
     });
   };
 
@@ -407,21 +425,57 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           });
         }
       }
-      return { ...prev, debts, transactions, nextId };
+      return { ...prev, debts, transactions: sortTransactions(transactions), nextId };
     });
   };
 
   const reopenDebt = (debt: Debt) => {
-    setState((prev) => ({
-      ...prev,
-      debts: prev.debts.map((d) =>
-        d.id === debt.id ? { ...d, isSettled: false, paidAmount: reopenedPaidAmount(d), paidBeforeSettle: null } : d
-      )
-    }));
+    setState((prev) => {
+      const d = prev.debts.find((x) => x.id === debt.id);
+      if (!d) return prev;
+      // The payment that settled it, when it was logged, goes away with the reopening.
+      const type: TransactionType = d.direction === 'OWED_TO_ME' ? 'INCOME' : 'EXPENSE';
+      const note = d.direction === 'OWED_TO_ME' ? `Paid back by ${d.personName}` : `Debt payment to ${d.personName}`;
+      const cid = debtCategoryId(prev.categories, type);
+      const before = d.paidBeforeSettle;
+      const logged = prev.transactions
+        .filter((t) =>
+          t.type === type && t.categoryId === cid && t.note === note && t.dateEpochDay >= d.createdEpochDay &&
+          (before != null ? nearly(t.amount, d.paidAmount - before) : t.amount <= d.paidAmount + 0.005))
+        .sort((a, b) => b.createdAtMillis - a.createdAtMillis || b.id - a.id)[0];
+      return {
+        ...prev,
+        transactions: logged ? prev.transactions.filter((t) => t.id !== logged.id) : prev.transactions,
+        debts: prev.debts.map((x) =>
+          x.id === d.id
+            ? { ...d, isSettled: false, paidAmount: reopenedPaidAmount(d, logged?.amount ?? null), paidBeforeSettle: null }
+            : x
+        )
+      };
+    });
   };
 
-  const deleteDebt = (id: number) => {
-    setState((prev) => ({ ...prev, debts: prev.debts.filter((d) => d.id !== id) }));
+  const deleteDebt = (id: number, removeLinked = false) => {
+    setState((prev) => {
+      const d = prev.debts.find((x) => x.id === id);
+      const debts = prev.debts.filter((x) => x.id !== id);
+      if (!d || !removeLinked) return { ...prev, debts };
+      const suffix = d.note.trim() ? ` (${d.note.trim()})` : '';
+      const owed = d.direction === 'OWED_TO_ME';
+      const notes = new Set([
+        `${owed ? 'Lent to' : 'Borrowed from'} ${d.personName}${suffix}`,
+        owed ? `Paid back by ${d.personName}` : `Debt payment to ${d.personName}`,
+        `Debt adjustment (${d.personName})`
+      ]);
+      const loans = new Set(prev.categories.filter((c) => c.systemKey === SYSTEM_KEY_DEBT).map((c) => c.id));
+      return {
+        ...prev,
+        debts,
+        transactions: prev.transactions.filter(
+          (t) => !(loans.has(t.categoryId) && t.dateEpochDay >= d.createdEpochDay && notes.has(t.note))
+        )
+      };
+    });
   };
 
   const saveAccount: BaryaContextValue['saveAccount'] = (a) => {
@@ -450,18 +504,15 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const moveMoney = (fromAccountId: number, toAccountId: number, amount: number): Transfer | null => {
     const clean = roundToCents(amount);
     if (clean <= 0 || fromAccountId === toAccountId) return null;
-    let created: Transfer | null = null;
-    setState((prev) => {
-      created = {
-        id: prev.nextId,
-        fromAccountId,
-        toAccountId,
-        amount: clean,
-        dateEpochDay: today,
-        createdAtMillis: Date.now()
-      };
-      return { ...prev, transfers: [created, ...prev.transfers], nextId: prev.nextId + 1 };
-    });
+    const created: Transfer = {
+      id: stateRef.current.nextId,
+      fromAccountId,
+      toAccountId,
+      amount: clean,
+      dateEpochDay: today,
+      createdAtMillis: Date.now()
+    };
+    setState((prev) => ({ ...prev, transfers: [created, ...prev.transfers], nextId: created.id + 1 }));
     return created;
   };
 
@@ -472,12 +523,31 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const saveGoal: BaryaContextValue['saveGoal'] = (g, initialAccountId = null) => {
     setState((prev) => {
       let nextId = prev.nextId;
-      if (g.id && g.id > 0) {
+      const old = g.id ? prev.goals.find((x) => x.id === g.id) : undefined;
+      if (old) {
+        const savedNow = roundToCents(g.savedAmount);
+        const change = roundToCents(savedNow - old.savedAmount);
+        const moved = Math.abs(change) >= 0.005;
         return {
           ...prev,
           goals: prev.goals.map((x) =>
-            x.id === g.id ? { ...g, id: x.id, targetAmount: roundToCents(g.targetAmount), savedAmount: roundToCents(g.savedAmount) } : x
-          )
+            x.id === old.id
+              ? {
+                  ...g,
+                  id: x.id,
+                  targetAmount: roundToCents(g.targetAmount),
+                  savedAmount: savedNow,
+                  lastAccountId: moved ? initialAccountId ?? old.lastAccountId : old.lastAccountId
+                }
+              : x
+          ),
+          goalMoves: moved
+            ? [{ id: nextId, goalId: old.id, accountId: initialAccountId, amount: change, dateEpochDay: today, createdAtMillis: Date.now() }, ...prev.goalMoves]
+            : prev.goalMoves,
+          accounts: moved && initialAccountId != null
+            ? prev.accounts.map((a) => (a.id === initialAccountId ? { ...a, balance: roundToCents(a.balance - change) } : a))
+            : prev.accounts,
+          nextId: nextId + 1
         };
       }
       const goalId = nextId++;
@@ -496,7 +566,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const idx = accounts.findIndex((a) => a.id === initialAccountId);
         if (idx >= 0) accounts[idx] = { ...accounts[idx], balance: roundToCents(accounts[idx].balance - saved) };
       }
-      return { ...prev, goals: [newGoal, ...prev.goals], goalMoves, accounts, nextId };
+      return { ...prev, goals: [...prev.goals, newGoal], goalMoves, accounts, nextId };
     });
   };
 
@@ -552,7 +622,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...budget,
           id: nextId++,
           limitAmount: roundToCents(budget.limitAmount),
-          sourceAccountId: createdAccounts.length === 1 ? createdAccounts[0].id : null
+          sourceAccountId: null
         });
       }
       return {
@@ -593,10 +663,10 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       ...(snap.transfers ?? []).map((t) => t.id),
       ...(snap.goalMoves ?? []).map((m) => m.id)
     );
-    setState((prev) => ({
+    setState((prev) => withDueRecurring({
       ...prev,
       categories: snap.categories,
-      transactions: snap.transactions,
+      transactions: sortTransactions(snap.transactions),
       budgets: snap.budgets,
       debts: snap.debts,
       accounts: snap.accounts ?? prev.accounts,
@@ -604,9 +674,9 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       transfers: snap.transfers ?? prev.transfers,
       goalMoves: snap.goalMoves ?? prev.goalMoves,
       settings: snap.settings ? { ...prev.settings, ...snap.settings } : prev.settings,
-      nextId: maxId + 1,
+      nextId: Math.max(maxId + 1, prev.nextId),
       hasCompletedWelcome: true
-    }));
+    }, today));
     return snap.transactions.length;
   };
 
@@ -643,7 +713,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           repeatCycle: 'NONE'
         });
       }
-      return { ...prev, categories: cats, transactions: txs, nextId };
+      return { ...prev, categories: cats, transactions: sortTransactions(txs), nextId };
     });
     return { imported: rows.length, skipped: skippedLines };
   };
@@ -651,7 +721,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearAllData = () => {
     const fresh = createInitialState();
     fresh.hasCompletedWelcome = true;
-    fresh.settings = { ...fresh.settings, themeMode: state.settings.themeMode, currencyCode: state.settings.currencyCode };
+    fresh.settings = stateRef.current.settings;
     setState(fresh);
   };
 
