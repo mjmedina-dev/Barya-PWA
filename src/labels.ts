@@ -1,3 +1,4 @@
+import type { ThemeMode } from './types';
 import { LogSummaryMode, RepeatCycle, TimePeriod, TransactionType } from './types';
 
 export const TYPE_OPTIONS: [TransactionType, string][] = [['EXPENSE', 'Expense'], ['INCOME', 'Income']];
@@ -34,3 +35,5 @@ export const REPEAT_CYCLES = Object.keys(REPEAT_LABEL) as RepeatCycle[];
 
 /** Follows the Android app's versionName. */
 export const APP_VERSION = '25.21.11.9';
+
+export const THEMES: [ThemeMode, string][] = [['SYSTEM', 'System'], ['LIGHT', 'Light'], ['DARK', 'Dark'], ['PINK', 'Pink']];

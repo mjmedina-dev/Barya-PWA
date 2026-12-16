@@ -1,8 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { DimeIcon, IconName } from '../icons';
 import { useBarya } from '../store';
-import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, ThemeMode, TransactionType } from '../types';
+import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, TransactionType } from '../types';
 import { epochDayToIso, hashPin, todayEpochDay, verifyPin } from '../analytics';
+import { THEMES } from '../labels';
 import { clearPinFailures } from '../components/PasscodeLock';
 import { canInstallOnIos, InstallSteps } from '../components/InstallGuide';
 import { APP_VERSION } from '../labels';
@@ -17,7 +18,6 @@ import {
   NewCategoryDialog
 } from '../components/DimePrimitives';
 
-const THEMES: [ThemeMode, string][] = [['SYSTEM', 'System'], ['LIGHT', 'Light'], ['DARK', 'Dark'], ['PINK', 'Pink']];
 const FONTS: [AppFontChoice, string, string][] = [
   ['ROUNDED', 'Rounded (Allo)', 'Rounded'],
   ['ATKINSON', 'Atkinson Hyperlegible', 'Atkinson'],

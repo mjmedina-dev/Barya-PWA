@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { DimeIcon } from '../icons';
 import { triggerHaptic, verifyPin } from '../analytics';
 import { PinDots, PinPad } from './PinPad';
 
@@ -83,9 +82,7 @@ export const PasscodeLock: React.FC<Props> = ({ storedHash, hapticsEnabled, onUn
     >
       <div style={{ height: 16 }} />
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <div style={{ width: 64, height: 64, borderRadius: 999, background: 'var(--secondary-bg)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <DimeIcon name="ic_sf_lock" size={28} />
-        </div>
+        <img src="./icon.svg" alt="" width={72} height={72} style={{ borderRadius: 18, boxShadow: '0 8px 16px rgba(0, 0, 0, 0.25)' }} />
         <div style={{ marginTop: 16, fontSize: 26, fontWeight: 700 }}>Barya</div>
         <div role="status" style={{ marginTop: 6, fontSize: 14, fontWeight: 500, color: wrong || lockedOut ? 'var(--alert-red)' : 'var(--subtitle-text)' }}>
           {lockedOut

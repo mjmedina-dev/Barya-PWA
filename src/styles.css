@@ -49,7 +49,7 @@
 
 /* Exact 1:1 Dime semantic color tokens from Theme.kt */
 :root,
-:root[data-theme='light'] {
+[data-theme='light'] {
   --is-dark: 0;
   --primary-bg: #ffffff;
   --secondary-bg: #f6f6f6;
@@ -85,7 +85,7 @@
   --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
 }
 
-:root[data-theme='dark'] {
+[data-theme='dark'] {
   --is-dark: 1;
   --primary-bg: #000000;
   --secondary-bg: #2c2c2e;
@@ -120,7 +120,7 @@
   --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 }
 
-:root[data-theme='pink'] {
+[data-theme='pink'] {
   --is-dark: 0;
   --primary-bg: #fcf5ee;
   --secondary-bg: #ffe3df;

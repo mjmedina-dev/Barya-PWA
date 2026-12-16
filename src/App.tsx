@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { DimeIcon, IconName } from './icons';
 import { Transaction, TransactionType } from './types';
 import { triggerHaptic } from './analytics';
 import { BaryaProvider, useBarya } from './store';
@@ -9,22 +8,17 @@ import { PlanScreen } from './screens/PlanScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { AddTransactionSheet } from './components/AddTransactionSheet';
 import { clearPinFailures, PasscodeLock } from './components/PasscodeLock';
+import { InstallScreen, shouldAskToInstall } from './components/InstallGuide';
+import { Tab, TabBar } from './components/TabBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 
-type Tab = 'LOG' | 'INSIGHTS' | 'PLAN' | 'SETTINGS';
-
 const PICKER_GRACE_MS = 3 * 60_000;
-
-const TabButton: React.FC<{ icon: IconName; label: string; selected: boolean; onClick: () => void }> = ({ icon, label, selected, onClick }) => (
-  <button type="button" aria-current={selected ? 'page' : undefined} aria-label={label} className={`dime-tab-icon-btn ${selected ? 'selected' : ''}`} onClick={onClick}>
-    <DimeIcon name={icon} size={28} />
-  </button>
-);
 
 const BaryaAppInner: React.FC = () => {
   const { ready, settings, hasCompletedWelcome, toast, clearToast, transactionsById } = useBarya();
   const [tab, setTab] = useState<Tab>('LOG');
   const [sheet, setSheet] = useState<{ editingId: number | null; type: TransactionType } | null>(null);
+  const [askInstall, setAskInstall] = useState(shouldAskToInstall);
   // A fresh launch always asks for the PIN.
   const [locked, setLocked] = useState(true);
   const hiddenAt = useRef(0);
@@ -58,6 +52,8 @@ const BaryaAppInner: React.FC = () => {
 
   if (!ready) return <div style={{ minHeight: '100dvh', background: 'var(--primary-bg)' }} />;
 
+  if (askInstall) return <InstallScreen hasEntries={hasCompletedWelcome} onSkip={() => setAskInstall(false)} />;
+
   if (settings.passcode && locked) {
     return <PasscodeLock storedHash={settings.passcode} hapticsEnabled={settings.hapticsEnabled} onUnlocked={() => setLocked(false)} />;
   }
@@ -78,17 +74,7 @@ const BaryaAppInner: React.FC = () => {
         {tab === 'SETTINGS' && <SettingsScreen onPickFile={() => { pickingUntil.current = Date.now() + PICKER_GRACE_MS; }} />}
       </main>
 
-      <nav className="dime-tabbar" aria-label="Main">
-        <div className="dime-tabbar-inner">
-          <TabButton icon="tab_log" label="Log" selected={tab === 'LOG'} onClick={() => setTab('LOG')} />
-          <TabButton icon="tab_insights" label="Insights" selected={tab === 'INSIGHTS'} onClick={() => setTab('INSIGHTS')} />
-          <button type="button" className="dime-tab-add-hit" aria-label="Add transaction" onClick={openNew}>
-            <span className="dime-tab-add-pill"><DimeIcon name="ic_plus_bold" size={20} /></span>
-          </button>
-          <TabButton icon="tab_budget" label="Plan" selected={tab === 'PLAN'} onClick={() => setTab('PLAN')} />
-          <TabButton icon="tab_settings" label="Settings" selected={tab === 'SETTINGS'} onClick={() => setTab('SETTINGS')} />
-        </div>
-      </nav>
+      <TabBar tab={tab} onSelect={setTab} onAdd={openNew} />
 
       {sheet && (sheet.editingId == null || editing) && (
         <AddTransactionSheet editing={editing} initialType={sheet.type} onClose={() => setSheet(null)} />

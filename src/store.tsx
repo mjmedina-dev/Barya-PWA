@@ -114,7 +114,7 @@ function withDueRecurring(state: PersistedState, today: number): PersistedState 
 
 const nearly = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
-const BaryaContext = createContext<BaryaContextValue | null>(null);
+export const BaryaContext = createContext<BaryaContextValue | null>(null);
 
 export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, setReactState] = useState<PersistedState>(() => createInitialState());

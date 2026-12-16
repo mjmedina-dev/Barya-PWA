@@ -7,8 +7,8 @@ import { formatCurrency, hashPin } from '../analytics';
 import { APP_VERSION } from '../labels';
 import { AccountEditor, AccountRow, AddAccountRow, EMPTY_ACCOUNT } from './Accounts';
 import { useScrollLock } from './DimePrimitives';
-import { canInstallOnIos, InstallSteps } from './InstallGuide';
 import { CreatePin } from './PinPad';
+import { ThemePicker } from './ThemePicker';
 
 const FEATURES: { icon: IconName; title: string; text: string }[] = [
   { icon: 'ic_sf_list_bullet_rectangle_fill', title: 'Log your money', text: 'Add what you spend and earn in a few taps.' },
@@ -48,8 +48,8 @@ const heading: React.CSSProperties = { marginTop: 20, fontSize: 28, fontWeight: 
 const intro: React.CSSProperties = { padding: '8px 8px 0', fontSize: 17, fontWeight: 400, textAlign: 'center', color: 'var(--subtitle-text)' };
 
 export const WelcomeScreen: React.FC = () => {
-  const { currency, saveStartingSetup, updateSettings } = useBarya();
-  const [step, setStep] = useState<'hello' | 'install' | 'accounts' | 'pin'>('hello');
+  const { currency, settings, saveStartingSetup, updateSettings } = useBarya();
+  const [step, setStep] = useState<'hello' | 'theme' | 'accounts' | 'pin'>('hello');
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [editing, setEditing] = useState<Account | null>(null);
   useScrollLock();
@@ -83,17 +83,18 @@ export const WelcomeScreen: React.FC = () => {
             ))}
           </div>
           <div style={{ flex: 1 }} />
-          <WhiteButton label="Get Started" onClick={() => setStep(canInstallOnIos() ? 'install' : 'accounts')} />
+          <WhiteButton label="Get Started" onClick={() => setStep('theme')} />
         </div>
-      ) : step === 'install' ? (
-        <div key="install" className="dime-page" style={page}>
+      ) : step === 'theme' ? (
+        <div key="theme" className="dime-page" style={page}>
           <div style={{ flex: 1, width: '100%', overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-            <img src="./icon.svg" alt="" width={64} height={64} style={{ marginTop: 8, borderRadius: 16, flexShrink: 0 }} />
-            <div style={heading}>Put Barya on your Home Screen</div>
-            <div style={intro}>Install it first, then set it up from the new icon. The app and Safari keep separate data.</div>
-            <div style={{ width: '100%', margin: '20px 0' }}><InstallSteps /></div>
+            <div style={{ ...heading, marginTop: 8 }}>Choose your look</div>
+            <div style={intro}>System follows your phone. You can change this in Settings anytime.</div>
+            <div style={{ width: '100%', padding: '20px 0' }}>
+              <ThemePicker selected={settings.themeMode} onSelect={(themeMode) => updateSettings((s) => ({ ...s, themeMode }))} />
+            </div>
           </div>
-          <button type="button" className="dime-btn glass" style={{ flexShrink: 0 }} onClick={() => setStep('accounts')}>Use in Browser Instead</button>
+          <WhiteButton label="Continue" onClick={() => setStep('accounts')} />
         </div>
       ) : step === 'pin' ? (
         <div key="pin" className="dime-page" style={page}>
