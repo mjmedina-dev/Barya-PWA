@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg', 'apple-touch-icon.png', 'fonts/*.ttf'],
+      includeAssets: ['icon.svg', 'apple-touch-icon.png', 'fonts/*.ttf', 'notification-click.js'],
       manifest: {
         name: 'Barya',
         short_name: 'Barya',
@@ -16,7 +16,7 @@ export default defineConfig({
         theme_color: '#000000',
         background_color: '#000000',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         scope: './',
         start_url: './',
         icons: [
@@ -36,7 +36,8 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         globPatterns: ['**/*.{js,css,html,svg,png,ttf,woff2}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-        runtimeCaching: []
+        runtimeCaching: [],
+        importScripts: ['notification-click.js']
       }
     })
   ]

@@ -38,7 +38,7 @@ export const GoalsContent: React.FC<{ editing: Goal | null; onEdit: (g: Goal | n
     <>
       {goals.length === 0 ? (
         <PlanEmptyBox>
-          <DimeEmptyState icon="ic_sf_plus" title={'Save up for something.\nAdd your first goal.'} actionLabel="New Goal" onAction={() => onEdit(EMPTY_GOAL)} />
+          <DimeEmptyState icon="ic_sf_plus" title={'No savings goals yet.\nCreate a goal to start saving.'} actionLabel="New Goal" onAction={() => onEdit(EMPTY_GOAL)} />
         </PlanEmptyBox>
       ) : (
         <div className="plan-list">
@@ -110,7 +110,9 @@ const GoalEditor: React.FC<{
   onSave: (g: Goal, accountId: number | null) => void;
   onDelete?: (returnTo: number | null) => void;
 }> = ({ initial, moves, onDismiss, onSave, onDelete }) => {
-  const { accounts, currency, settings, today } = useBarya();
+  const { accounts: allAccounts, currency, settings, today } = useBarya();
+  // Goals are the user's own savings: managed accounts aren't offered.
+  const accounts = allAccounts.filter((a) => !a.isHeld);
   const lastAccount = accounts.some((a) => a.id === initial.lastAccountId) ? initial.lastAccountId! : null;
   const [name, setName] = useState(initial.name);
   const [emoji, setEmoji] = useState(initial.emoji);
@@ -149,7 +151,7 @@ const GoalEditor: React.FC<{
             <TextRow label={`Already Saved (${currency.symbol})`} value={saved} onChange={setSaved} placeholder="0" numeric />
           </FormCard>
           {accounts.length > 0 && delta !== 0 && (
-            <AccountDropdown label={delta > 0 ? 'Take From' : 'Put Back Into'} accounts={accounts} selectedId={accountId} noneLabel="Don't Log" balance={money} onSelect={setAccountId} />
+            <AccountDropdown label={delta > 0 ? 'Take From' : 'Put Back Into'} accounts={accounts} selectedId={accountId} noneDetail="Goal only" balance={money} onSelect={setAccountId} />
           )}
           {tooMuch && <FormNote error>Not enough in {account!.name}</FormNote>}
           <FormCard>
@@ -165,11 +167,11 @@ const GoalEditor: React.FC<{
         <DimeDatePickerDialog date={due ?? addMonthsEpochDay(today, 3)} startWeekOnMonday={settings.startWeekOnMonday} onDismiss={() => setDialog(null)} onSelect={setDue} />
       )}
       {dialog === 'delete' && onDelete && (
-        <DeleteDialog title="Delete Goal?" message="This can't be undone." onDismiss={() => setDialog(null)} onDelete={() => onDelete(holds ? returnTo : null)}>
+        <DeleteDialog title="Delete Goal?" message="This action cannot be undone." onDismiss={() => setDialog(null)} onDelete={() => onDelete(holds ? returnTo : null)}>
           {holds && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <span className="card-sub">Put the {money(initial.savedAmount)} it holds back into:</span>
-              <AccountDropdown label="Account" accounts={accounts} selectedId={returnTo} noneLabel="Don't Put Back" onSelect={setReturnTo} />
+              <AccountDropdown label="Account" accounts={accounts} selectedId={returnTo} noneDetail="Not returned" onSelect={setReturnTo} />
             </div>
           )}
         </DeleteDialog>
@@ -209,7 +211,8 @@ const GoalHistory: React.FC<{ moves: GoalMove[] }> = ({ moves }) => {
 };
 
 const GoalContribution: React.FC<{ goal: Goal; startTakingOut: boolean; onDismiss: () => void; onMove: (amount: number, accountId: number | null) => void }> = ({ goal, startTakingOut, onDismiss, onMove }) => {
-  const { accounts, currency } = useBarya();
+  const { accounts: allAccounts, currency } = useBarya();
+  const accounts = allAccounts.filter((a) => !a.isHeld);
   const [amount, setAmount] = useState('');
   const [mode, setMode] = useState<'ADD' | 'OUT'>(startTakingOut ? 'OUT' : 'ADD');
   const [accountId, setAccountId] = useState<number | null>(() => (accounts.find((a) => a.id === goal.lastAccountId) ?? accounts[0])?.id ?? null);
@@ -232,9 +235,9 @@ const GoalContribution: React.FC<{ goal: Goal; startTakingOut: boolean; onDismis
         <div style={{ textAlign: 'center' }}>
           <GlassSegmentedPicker value={mode} options={[['ADD', 'Add'], ['OUT', 'Take Out']]} onSelect={setMode} />
         </div>
-        <AmountField label="Amount" symbol={currency.symbol} value={amount} onChange={setAmount} error={moreThanSaved ? `There's only ${money(goal.savedAmount)} in this goal.` : null} />
+        <AmountField label="Amount" symbol={currency.symbol} value={amount} onChange={setAmount} error={moreThanSaved ? `This goal has only ${money(goal.savedAmount)} saved.` : null} />
         {accounts.length > 0 && (
-          <AccountDropdown label={out ? 'Put Back Into' : 'Take From'} accounts={accounts} selectedId={accountId} noneLabel="Don't Log" balance={money} onSelect={setAccountId} />
+          <AccountDropdown label={out ? 'Put Back Into' : 'Take From'} accounts={accounts} selectedId={accountId} noneDetail="Goal only" balance={money} onSelect={setAccountId} />
         )}
         {tooMuch && <FormNote error>Not enough in {account!.name}</FormNote>}
       </div>

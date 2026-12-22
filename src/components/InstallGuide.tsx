@@ -1,3 +1,4 @@
+import { BaryaIcon } from './BaryaIcon';
 import React, { useState, useSyncExternalStore } from 'react';
 import { DimeIcon } from '../icons';
 
@@ -161,7 +162,7 @@ export const InstallScreen: React.FC<{ hasEntries: boolean; onSkip: () => void }
       padding: 'calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px))', background: 'var(--primary-bg)', color: 'var(--primary-text)'
     }}
   >
-    <img src="./icon.svg" alt="" width={76} height={76} style={{ borderRadius: 18, flexShrink: 0, boxShadow: '0 8px 16px rgba(0, 0, 0, 0.25)' }} />
+    <BaryaIcon size={76} style={{ flexShrink: 0 }} />
     <h1 style={{ margin: '18px 0 0', fontSize: 28, fontWeight: 600, lineHeight: 1.2 }}>Add Barya to your Home Screen</h1>
     <p style={{ margin: 0, padding: '8px 8px 20px', fontSize: 17, color: 'var(--subtitle-text)' }}>
       {hasEntries && isIos()

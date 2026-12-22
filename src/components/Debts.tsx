@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useBarya } from '../store';
-import { argbToCss, CATEGORY_COLORS, Debt, DebtDirection, DEBT_EMOJIS } from '../types';
-import { amountInputText, debtRemaining, formatCurrency, formatShortDate, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
+import { Account, argbToCss, CATEGORY_COLORS, Debt, DebtDirection, DEBT_EMOJIS } from '../types';
+import { amountInputText, canHoldMoney, debtRemaining, formatCurrency, formatShortDate, groupThousands, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
 import { CardChip, InsightsCard, PlanEmptyBox } from './Cards';
 import {
   AccountDropdown,
@@ -21,6 +21,7 @@ import {
   FormDivider,
   FormNote,
   GlassSegmentedPicker,
+  SwitchRow,
   TextRow
 } from './DimePrimitives';
 
@@ -54,7 +55,7 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
       <PlanEmptyBox>
         <DimeEmptyState
           icon="ic_sf_debt"
-          title={'No debts logged yet'}
+          title="No debts recorded"
           actionLabel="They Owe Me"
           onAction={() => onEdit(newDebt('OWED_TO_ME', today))}
           secondaryLabel="I Owe"
@@ -113,7 +114,7 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
       {shown.length === 0 ? (
         <DimeEmptyState
           icon="ic_sf_debt"
-          title={filter === 'OWED_TO_ME' ? 'Nobody owes you right now' : filter === 'I_OWE' ? "You don't owe anyone right now" : 'No settled debts yet'}
+          title={filter === 'OWED_TO_ME' ? 'No outstanding receivables' : filter === 'I_OWE' ? 'No outstanding debts' : 'No settled debts'}
           actionLabel={settled ? undefined : filter === 'I_OWE' ? 'Log What I Owe' : 'Log Debt'}
           onAction={settled ? undefined : () => onEdit(newDebt(filter as DebtDirection, today))}
         />
@@ -177,7 +178,7 @@ const DebtCard: React.FC<{ debt: Debt; onClick: () => void; onPay: (full: boolea
         />
       </div>
       <div className="row" style={{ gap: 8 }}>
-        <span className="card-sub" style={{ flex: 1 }}>{debt.isSettled ? 'Paid in full' : debt.paidAmount > 0.005 ? `${money(debt.paidAmount)} paid so far` : 'No payments yet'}</span>
+        <span className="card-sub" style={{ flex: 1 }}>{debt.isSettled ? 'Paid in full' : debt.paidAmount > 0.005 ? `${money(debt.paidAmount)} paid so far` : 'No payments recorded'}</span>
         {done ? (
           <CardChip label="Reopen" onClick={onReopen} />
         ) : (
@@ -201,9 +202,34 @@ const SwitchCard: React.FC<{ title: string; detail?: string; checked: boolean; o
   </div>
 );
 
+/** The account used last for the user's own money; managed accounts are only ever picked on purpose. */
+function useLastAccountId(): number | null {
+  const { accounts, transactions } = useBarya();
+  const own = new Set(accounts.filter((a) => !a.isHeld).map((a) => a.id));
+  let best: { id: number; key: number } | null = null;
+  for (const t of transactions) {
+    if (t.accountId == null || !own.has(t.accountId)) continue;
+    const key = t.dateEpochDay * 1e13 + t.createdAtMillis;
+    if (!best || key > best.key) best = { id: t.accountId, key };
+  }
+  return best?.id ?? null;
+}
+
+const DebtAccountPicker: React.FC<{ label: string; accounts: Account[]; selectedId: number | null; onSelect: (id: number | null) => void }> = (props) => (
+  <AccountDropdown {...props} noneDetail="Debt only" />
+);
+
 export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({ initial, onDismiss }) => {
-  const { debts, accounts, currency, settings, today, saveDebt, deleteDebt } = useBarya();
+  const { debts, accounts, currency, settings, today, saveDebt, deleteDebt, debtOrigin, setDebtAccount } = useBarya();
   const isNew = initial.id === 0;
+  const lastAccountId = useLastAccountId();
+  const [origin] = useState(() => (isNew ? null : debtOrigin(initial)));
+  const originAccountId = origin?.accountId ?? null;
+  const [originAccount, setOriginAccount] = useState<number | null>(originAccountId);
+  // Money borrowed from a managed account and logged nowhere else can still leave it; what's repaid can still return.
+  const [originDeducted, setOriginDeducted] = useState(origin?.transferFrom != null);
+  const [managedSide, setManagedSide] = useState(true);
+  const [borrowFrom, setBorrowFrom] = useState<number | null>(null);
   const [direction, setDirection] = useState(initial.direction);
   const [person, setPerson] = useState(initial.personName);
   const [note, setNote] = useState(initial.note);
@@ -212,69 +238,106 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
   const [total, setTotal] = useState(initial.totalAmount > 0 ? amountInputText(initial.totalAmount) : '');
   const [paid, setPaid] = useState(initial.paidAmount > 0 ? amountInputText(initial.paidAmount) : '');
   const [alsoLog, setAlsoLog] = useState(false);
-  const [accountId, setAccountId] = useState<number | null>(accounts[0]?.id ?? null);
+  // Starts on the account used last, as a new entry does. A debt to a managed account isn't repaid out of that same account.
+  const [accountId, setAccountId] = useState<number | null>(() =>
+    (lastAccountId != null && lastAccountId !== initial.managedAccountId ? lastAccountId : null) ??
+    accounts.find((a) => a.id !== initial.managedAccountId)?.id ?? null
+  );
   const [removeLinked, setRemoveLinked] = useState(!initial.isSettled);
   const [dialog, setDialog] = useState<'date' | 'delete' | null>(null);
 
+  const lent = direction === 'OWED_TO_ME';
+  // A new debt can be to a managed account: picked, or typed by its name. An existing one keeps its link.
+  const lenders = isNew && !lent ? accounts.filter((a) => a.isHeld) : [];
+  const picked = lenders.find((a) => a.id === borrowFrom);
+  const managed = isNew
+    ? picked ?? lenders.find((a) => a.name.toLowerCase() === person.trim().toLowerCase())
+    : accounts.find((a) => a.id === initial.managedAccountId);
   const people = useMemo(() => {
     const names = new Map<string, string>();
     for (const d of debts) {
       const name = d.personName.trim();
-      if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+      if (name && !names.has(name.toLowerCase()) && !accounts.some((a) => a.isHeld && a.name.toLowerCase() === name.toLowerCase())) names.set(name.toLowerCase(), name);
     }
-    return names;
-  }, [debts]);
+    return [...names.values()].slice(0, 8);
+  }, [debts, accounts]);
 
-  const lent = direction === 'OWED_TO_ME';
   const totalValue = parseAmountInput(total) ?? 0;
   const paidValue = Math.min(Math.max(parseAmountInput(paid) ?? 0, 0), Math.max(totalValue, 0));
   const paidDelta = isNew ? 0 : roundToCents(paidValue - initial.paidAmount);
   const paidChanged = Math.abs(paidDelta) > 0.005;
   const account = accounts.find((a) => a.id === accountId);
   const overdraft = isNew && lent && !!account && account.type.source !== 'CREDIT_CARD' && totalValue > account.balance + 0.005;
-  const accountLabel = isNew
-    ? lent ? 'Lent From' : 'Received Into'
-    : paidDelta > 0
-      ? lent ? 'Received Into' : 'Paid From'
-      : lent ? 'Take Back From' : 'Put Back Into';
+  const amountText = (v: number) => currency.symbol + groupThousands(amountInputText(v));
+  const spent = origin?.spent === true;
+  const chosen = accounts.find((a) => a.id === originAccount);
 
   const save = () => {
     const settled = !isNew && totalValue - paidValue <= 0.005;
+    const updated: Debt = {
+      ...initial,
+      personName: picked?.name ?? person.trim(),
+      managedAccountId: isNew ? managed?.id ?? null : initial.managedAccountId,
+      note: note.trim(),
+      emoji,
+      totalAmount: totalValue,
+      paidAmount: isNew ? 0 : settled ? totalValue : paidValue,
+      direction,
+      dueEpochDay: due,
+      isSettled: settled,
+      // Settled here: reopening goes back to what was paid before this edit settled it.
+      paidBeforeSettle: !settled ? null : initial.isSettled ? initial.paidBeforeSettle : initial.paidAmount
+    };
+    const deducted = (originAccount != null && origin?.transferFrom != null) || (originAccount == null && originDeducted);
     saveDebt(
-      {
-        ...initial,
-        personName: person.trim(),
-        note: note.trim(),
-        emoji,
-        totalAmount: totalValue,
-        paidAmount: isNew ? 0 : settled ? totalValue : paidValue,
-        direction,
-        dueEpochDay: due,
-        isSettled: settled,
-        paidBeforeSettle: !settled ? null : initial.isSettled ? initial.paidBeforeSettle : initial.paidAmount
-      },
-      alsoLog || ((isNew || paidChanged) && accountId != null),
-      accountId
+      updated,
+      alsoLog || (isNew && accountId != null) || (!isNew && paidChanged && accountId != null),
+      accountId,
+      managed != null && account == null && managedSide
     );
+    // What left a managed account follows the amount owed to it.
+    const resized = updated.managedAccountId != null && !spent && updated.totalAmount !== initial.totalAmount;
+    if (!isNew && (originAccount !== originAccountId || deducted !== (origin?.transferFrom != null) || resized)) {
+      setDebtAccount(updated, originAccount, deducted);
+    }
     onDismiss();
   };
 
+  const originNote = !isNew && originAccount !== originAccountId && (chosen || spent)
+    ? spent && chosen?.isHeld
+      ? `The original transaction will be moved to ${chosen.name}. Repayments will be returned there.`
+      : spent && managed
+        ? `The original transaction will be moved, so ${managed.name} no longer paid for it. Repayments will not be returned to ${managed.name}.`
+        : !spent && managed
+          ? `The original amount will be transferred from ${managed.name} to this account.`
+          : origin == null
+            ? 'The original amount will be recorded on this account.'
+            : 'The original transaction will be moved to this account.'
+    : null;
+  const paidLabel = paidDelta > 0 ? (lent ? 'Received Into' : 'Paid From') : lent ? 'Take Back From' : 'Put Back Into';
+
   return (
     <>
-      <DimeAlertDialog title={isNew ? 'Log Debt' : 'Edit Debt'} onDismiss={onDismiss} dismissLabel="Cancel" confirmLabel="Save" confirmDisabled={!person.trim() || totalValue <= 0} onConfirm={save}>
+      <DimeAlertDialog title={isNew ? 'Log Debt' : 'Edit Debt'} onDismiss={onDismiss} dismissLabel="Cancel" confirmLabel="Save" confirmDisabled={!(picked || person.trim()) || totalValue <= 0} onConfirm={save}>
         <div className="form-stack">
           <div style={{ textAlign: 'center' }}>
             <GlassSegmentedPicker value={direction} options={[['OWED_TO_ME', 'They Owe Me'], ['I_OWE', 'I Owe']]} onSelect={setDirection} />
           </div>
           <AmountField label="Total Amount" symbol={currency.symbol} value={total} onChange={setTotal} />
           <FormCard>
-            <TextRow label={lent ? 'Who Owes You' : 'Who You Owe'} value={person} onChange={setPerson} placeholder="Name" maxLength={50} />
-            {isNew && people.size > 0 && !people.has(person.toLowerCase()) && (
+            {lenders.length > 0 && (
+              <>
+                <AccountDropdown label="Borrow From" accounts={lenders} selectedId={borrowFrom} noneLabel="Someone Else" onSelect={setBorrowFrom} />
+                <FormDivider />
+              </>
+            )}
+            {!picked && <TextRow label={lent ? 'Who Owes You' : 'Who You Owe'} value={person} onChange={setPerson} placeholder="Name" maxLength={50} />}
+            {!picked && isNew && people.length > 0 && !people.some((p) => p.toLowerCase() === person.toLowerCase()) && (
               <div className="hscroll" style={{ padding: '0 16px 16px' }}>
-                {[...people.values()].slice(0, 8).map((p) => <DimeChoicePill key={p} label={p} selected={false} onClick={() => setPerson(p)} />)}
+                {people.map((p) => <DimeChoicePill key={p} label={p} selected={false} onClick={() => setPerson(p)} />)}
               </div>
             )}
-            <FormDivider />
+            {!picked && <FormDivider />}
             <TextRow label="What For" value={note} onChange={setNote} placeholder="Optional" maxLength={80} />
             {!isNew && (
               <>
@@ -283,17 +346,66 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
               </>
             )}
           </FormCard>
+          {/* An existing debt: where its money came from (lent) or went into (borrowed) can still be changed. */}
+          {!isNew && accounts.length > 0 && (
+            <>
+              <FormCard>
+                <DebtAccountPicker
+                  label={lent ? 'Lent From' : spent ? 'Paid From' : 'Received Into'}
+                  // Money borrowed from a managed account can't have gone into that same account.
+                  accounts={spent ? accounts : accounts.filter((a) => a.id !== initial.managedAccountId)}
+                  selectedId={originAccount}
+                  onSelect={(id) => { if (id != null || managed || origin?.transferFrom == null) setOriginAccount(id); }}
+                />
+                {managed && !spent && originAccount == null && (
+                  <>
+                    <FormDivider />
+                    <SwitchRow label={`Deduct from ${managed.name}`} checked={originDeducted} onChange={setOriginDeducted} />
+                  </>
+                )}
+              </FormCard>
+              {originNote && <FormNote>{originNote}</FormNote>}
+            </>
+          )}
           <FormCard>
-            {accounts.length > 0 && (isNew || paidChanged) && (
+            {isNew && accounts.length > 0 && (
               <>
-                <AccountDropdown label={accountLabel} accounts={accounts} selectedId={accountId} noneLabel="Don't Log" onSelect={setAccountId} />
+                <DebtAccountPicker label={lent ? 'Lent From' : 'Received Into'} accounts={accounts.filter((a) => a.id !== managed?.id)} selectedId={accountId} onSelect={setAccountId} />
                 <FormDivider />
+                {managed && !account && (
+                  <>
+                    <SwitchRow label={`Deduct from ${managed.name}`} checked={managedSide} onChange={setManagedSide} />
+                    <FormDivider />
+                  </>
+                )}
+              </>
+            )}
+            {!isNew && accounts.length > 0 && paidChanged && (
+              <>
+                <DebtAccountPicker label={paidLabel} accounts={accounts.filter((a) => a.id !== initial.managedAccountId)} selectedId={accountId} onSelect={setAccountId} />
+                <FormDivider />
+                {managed && !account && (
+                  <>
+                    <SwitchRow label={paidDelta > 0 ? `Return to ${managed.name}` : `Take Back from ${managed.name}`} checked={managedSide} onChange={setManagedSide} />
+                    <FormDivider />
+                  </>
+                )}
               </>
             )}
             <DateRow label="Due Date" date={due} onClick={() => setDialog('date')} onClear={() => setDue(null)} />
             <FormDivider />
             <EmojiRow emoji={emoji} choices={DEBT_EMOJIS} onPick={setEmoji} />
           </FormCard>
+          {isNew && managed && (
+            <FormNote>
+              {account
+                ? `The amount will be transferred from ${managed.name} to ${account.name}.`
+                : managedSide ? `The amount will be deducted from ${managed.name}.` : 'Only the debt will be recorded. No balance will change.'}
+            </FormNote>
+          )}
+          {isNew && managed && (account || managedSide) && canHoldMoney(managed) && totalValue > managed.balance + 0.005 && (
+            <FormNote error>{managed.name} only has {amountText(Math.max(0, managed.balance))}.</FormNote>
+          )}
           {overdraft && <FormNote error>This will bring {account!.name} below {currency.symbol}0.</FormNote>}
           {isNew && accounts.length === 0 && (
             <SwitchCard title="Also log in Transactions" detail={lent ? 'Records cash lent out as an Expense' : 'Records cash borrowed as Income'} checked={alsoLog} onChange={setAlsoLog} />
@@ -303,8 +415,8 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
       </DimeAlertDialog>
       {dialog === 'date' && <DimeDatePickerDialog date={due ?? today + 7} startWeekOnMonday={settings.startWeekOnMonday} onDismiss={() => setDialog(null)} onSelect={setDue} />}
       {dialog === 'delete' && (
-        <DeleteDialog title="Delete Debt?" message="This can't be undone." onDismiss={() => setDialog(null)} onDelete={() => { deleteDebt(initial.id, removeLinked); onDismiss(); }}>
-          <SwitchCard title="Also undo linked Log entries & account changes" checked={removeLinked} onChange={setRemoveLinked} />
+        <DeleteDialog title="Delete Debt?" message="This action cannot be undone." onDismiss={() => setDialog(null)} onDelete={() => { deleteDebt(initial.id, removeLinked); onDismiss(); }}>
+          <SwitchCard title="Also undo its loan entry, transfers and payments" checked={removeLinked} onChange={setRemoveLinked} />
         </DeleteDialog>
       )}
     </>
@@ -312,15 +424,24 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
 };
 
 const PaymentDialog: React.FC<{ debt: Debt; full: boolean; onDismiss: () => void }> = ({ debt, full, onDismiss }) => {
-  const { accounts, currency, recordDebtPayment } = useBarya();
+  const { accounts: allAccounts, currency, recordDebtPayment } = useBarya();
+  const lastAccountId = useLastAccountId();
+  // Money owed to a managed account can't be repaid out of that same account.
+  const managedAccount = allAccounts.find((a) => a.id === debt.managedAccountId);
+  const accounts = allAccounts.filter((a) => a.id !== managedAccount?.id);
   const remaining = debtRemaining(debt);
   const [amount, setAmount] = useState(full ? amountInputText(remaining) : '');
-  const [accountId, setAccountId] = useState<number | null>(accounts[0]?.id ?? null);
+  const [accountId, setAccountId] = useState<number | null>(() =>
+    (lastAccountId != null && accounts.some((a) => a.id === lastAccountId) ? lastAccountId : null) ?? accounts[0]?.id ?? null
+  );
+  // A payment that isn't logged can still put the money back where it was borrowed from.
+  const [returned, setReturned] = useState(true);
   const [alsoLog, setAlsoLog] = useState(false);
   const value = parseAmountInput(amount) ?? 0;
   const half = Math.round(remaining * 50) / 100;
   const left = formatCurrency(remaining, currency);
   const lent = debt.direction === 'OWED_TO_ME';
+  const from = accounts.find((a) => a.id === accountId);
   return (
     <DimeAlertDialog
       title={full ? 'Settle Debt' : 'Record Payment'}
@@ -329,19 +450,38 @@ const PaymentDialog: React.FC<{ debt: Debt; full: boolean; onDismiss: () => void
       confirmLabel={value >= remaining - 0.005 ? 'Mark Settled' : 'Record'}
       confirmDisabled={value <= 0}
       onConfirm={() => {
-        recordDebtPayment(debt, Math.min(value, remaining), alsoLog || accountId != null, accountId);
+        recordDebtPayment(debt, Math.min(value, remaining), alsoLog || accountId != null, accountId, managedAccount != null && accountId == null && returned);
         onDismiss();
       }}
     >
       <div className="form-stack">
         <div className="card-sub" style={{ textAlign: 'center' }}>{debt.personName} · {left} remaining</div>
         <AmountField label="Payment Amount" symbol={currency.symbol} value={amount} onChange={setAmount} />
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
+        <div className="hscroll" style={{ gap: 8, justifyContent: 'center' }}>
           {half > 0 && <DimeChoicePill label="50%" selected={Math.abs(value - half) < 0.01} onClick={() => setAmount(amountInputText(half))} />}
           <DimeChoicePill label={`Full (${left})`} selected={Math.abs(value - remaining) < 0.01} onClick={() => setAmount(amountInputText(remaining))} />
         </div>
-        {accounts.length > 0 ? (
-          <AccountDropdown label={lent ? 'Received Into' : 'Paid From'} accounts={accounts} selectedId={accountId} noneLabel="Don't Log" onSelect={setAccountId} />
+        {accounts.length > 0 || managedAccount ? (
+          <>
+            <FormCard>
+              <DebtAccountPicker label={lent ? 'Received Into' : 'Paid From'} accounts={accounts} selectedId={accountId} onSelect={setAccountId} />
+              {managedAccount && accountId == null && (
+                <>
+                  <FormDivider />
+                  <SwitchRow label={`Return to ${managedAccount.name}`} checked={returned} onChange={setReturned} />
+                </>
+              )}
+            </FormCard>
+            {/* Paying a debt back can overdraw the account it comes from, as lending can. */}
+            {!lent && from && canHoldMoney(from) && Math.min(value, remaining) > from.balance + 0.005 && (
+              <FormNote error>This will bring {from.name} below {currency.symbol}0.</FormNote>
+            )}
+            {managedAccount && (
+              <FormNote>
+                {from || returned ? `The payment will be returned to ${managedAccount.name}.` : 'Only the debt will be updated. No balance will change.'}
+              </FormNote>
+            )}
+          </>
         ) : (
           <SwitchCard title="Also log in Transactions" detail={lent ? 'Logs repayment received as Income' : 'Logs your debt repayment as Expense'} checked={alsoLog} onChange={setAlsoLog} />
         )}

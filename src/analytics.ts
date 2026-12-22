@@ -12,6 +12,8 @@ import {
   LogSummaryMode,
   RepeatCycle,
   SYSTEM_KEY_DEBT,
+  SYSTEM_KEY_HELD,
+  Account,
   TimePeriod,
   Transaction,
   TransactionType,
@@ -246,6 +248,79 @@ export function isLoanEntry(tx: Transaction, categoriesById: Map<number, Categor
   return categoriesById.get(tx.categoryId)?.systemKey === SYSTEM_KEY_DEBT;
 }
 
+/** Accounts left out of totals, budgets and insights (the eye switched off; managed money by default). Kept by the store. */
+export let hiddenAccountIds: Set<number> = new Set();
+export function setHiddenAccountIds(ids: Set<number>): void {
+  hiddenAccountIds = ids;
+}
+
+/**
+ * The user's own spending that a managed account paid for, recorded as a debt to it: it counts in budgets and
+ * insights even though that account doesn't. Paying it back is a loan entry, so it counts once.
+ */
+export function isBorrowedSpending(tx: Transaction, categoriesById: Map<number, Category>): boolean {
+  return tx.debtPart === 'ORIGIN' && tx.type === 'EXPENSE' && categoriesById.get(tx.categoryId)?.systemKey == null;
+}
+
+/**
+ * Whether an entry is the user's own spending or income: not a loan moving, not on a hidden account, and not
+ * logged under the managed-money category.
+ */
+export function isOwnEntry(tx: Transaction, categoriesById: Map<number, Category>): boolean {
+  if (isBorrowedSpending(tx, categoriesById)) return true;
+  if (tx.accountId != null && hiddenAccountIds.has(tx.accountId)) return false;
+  const key = categoriesById.get(tx.categoryId)?.systemKey;
+  return key !== SYSTEM_KEY_DEBT && key !== SYSTEM_KEY_HELD;
+}
+
+/** The note on a repayment as it arrives in the managed account it's owed to. */
+export function managedRepaymentNote(debt: Debt): string {
+  return `Repayment received (${debt.personName})`;
+}
+
+/**
+ * The other side of [payment] on a debt to a managed account: what leaves the paying account goes into the managed
+ * one, and a payment taken back leaves it again. Null when the debt isn't owed to a managed account, the payment
+ * isn't on an account (unless [unlogged] ones count too), or it's on the managed account itself.
+ */
+export function managedCounterpart(payment: Transaction, debt: Debt, categoryId: number, unlogged = false): Transaction | null {
+  const managed = debt.managedAccountId;
+  if (managed == null) return null;
+  if (debt.direction !== 'I_OWE' || (payment.accountId == null && !unlogged) || payment.accountId === managed) return null;
+  const repaying = payment.type === 'EXPENSE';
+  return {
+    ...payment,
+    id: 0,
+    note: repaying ? managedRepaymentNote(debt) : payment.note,
+    categoryId,
+    type: repaying ? 'INCOME' : 'EXPENSE',
+    accountId: managed
+  };
+}
+
+/** Whether an account holds money that can run out: credit cards hold debt instead. */
+export function canHoldMoney(account: Account): boolean {
+  return account.type.source !== 'CREDIT_CARD';
+}
+
+/** The starting balance to store so that, with [netFlow] on top, an account shows [shownBalance]. */
+export function startingBalance(shownBalance: number, netFlow: number): number {
+  return roundToCents(shownBalance - netFlow);
+}
+
+/**
+ * What moves when [requested] is put into a goal holding [saved] (positive) or taken out of it (negative):
+ * never more out than it holds. In whole cents.
+ */
+export function goalMoneyMove(saved: number, requested: number): number {
+  return roundToCents(requested < 0 ? -Math.min(-requested, Math.max(0, saved)) : requested);
+}
+
+/** Highest alert level (100, 80 or 50 percent) reached by a budget usage ratio, or null. */
+export function budgetAlertLevel(progressRatio: number): number | null {
+  return [100, 80, 50].find((l) => progressRatio >= l / 100 - 0.00001) ?? null;
+}
+
 // ---- Periods & Filtering ----
 
 export function periodRange(
@@ -367,6 +442,10 @@ export function budgetCycleRange(
   startWeekOnMonday = false,
   customStartEpochDay?: number | null
 ): [number, number] {
+  // Before a budget's first day, its cycle is the first one, still to come.
+  if (customStartEpochDay != null && referenceDay < customStartEpochDay) {
+    return budgetCycleRange(period, cycleAnchor, cycleDay, customStartEpochDay, startWeekOnMonday, customStartEpochDay);
+  }
   if (period === 'DAILY') return [referenceDay, referenceDay];
   if (period === 'YEARLY') {
     const { year } = epochDayToYmd(referenceDay);
@@ -440,6 +519,9 @@ export function calculateBudgetStatus(
     if (tx.type !== 'EXPENSE') return false;
     if (tx.dateEpochDay < start || tx.dateEpochDay > end) return false;
     if (budget.sourceAccountId != null && tx.accountId !== budget.sourceAccountId) return false;
+    // Managed money and hidden accounts are never the user's spending.
+    if (categoriesById.get(tx.categoryId)?.systemKey === SYSTEM_KEY_HELD) return false;
+    if (tx.accountId != null && hiddenAccountIds.has(tx.accountId) && !isBorrowedSpending(tx, categoriesById)) return false;
     if (budget.categoryId != null) return tx.categoryId === budget.categoryId;
     return categoriesById.get(tx.categoryId)?.systemKey !== SYSTEM_KEY_DEBT;
   });
@@ -472,7 +554,7 @@ export function calculateBudgetStatus(
               tx.dateEpochDay >= start &&
               tx.dateEpochDay <= Math.min(end, referenceDay) &&
               (budget.sourceAccountId == null || tx.accountId === budget.sourceAccountId) &&
-              categoriesById.get(tx.categoryId)?.systemKey !== SYSTEM_KEY_DEBT
+              isOwnEntry(tx, categoriesById)
           )
           .reduce((s, t) => s + t.amount, 0)
       : 0;
@@ -480,9 +562,10 @@ export function calculateBudgetStatus(
   const limit = budget.limitAmount + addedIncome;
   const remaining = limit - spent;
   const totalDays = Math.max(1, end - start + 1);
-  const elapsedDays = Math.max(1, Math.min(totalDays, referenceDay - start + 1));
+  const notStarted = referenceDay < start;
+  const elapsedDays = notStarted ? 0 : Math.max(1, Math.min(totalDays, referenceDay - start + 1));
   const elapsedPeriodRatio = Math.max(0, Math.min(1, elapsedDays / totalDays));
-  const daysRemainingInPeriod = Math.max(1, end - referenceDay + 1);
+  const daysRemainingInPeriod = Math.max(1, end - (notStarted ? start : referenceDay) + 1);
   const dailySafeAllowance = remaining > 0 ? remaining / daysRemainingInPeriod : 0;
   const progressRatio = limit > 0 ? spent / limit : 0;
 
@@ -502,7 +585,8 @@ export function calculateBudgetStatus(
     cycleRangeLabel: formatCycleRange(start, end),
     scheduled,
     lentOut,
-    addedIncome
+    addedIncome,
+    notStarted
   };
 }
 

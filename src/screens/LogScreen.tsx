@@ -10,7 +10,7 @@ import {
   formatCurrency,
   formatDayHeading,
   formatFullDate,
-  isLoanEntry,
+  isOwnEntry,
   periodRange,
   splitCurrency
 } from '../analytics';
@@ -27,7 +27,8 @@ import {
   GlassPopoverMenu,
   GlassPopoverRow,
   GlassSegmentedPicker,
-  TransactionRow
+  TransactionRow,
+  DeleteDialog
 } from '../components/DimePrimitives';
 
 type Filter = 'ALL' | 'CATEGORY' | 'DATE' | 'TYPE' | 'RECURRING' | 'UPCOMING';
@@ -43,8 +44,13 @@ const FILTERS: [Filter, string, string][] = [
 export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) => void }> = ({ onAdd, onEdit }) => {
   const {
     transactions, transactionsById, categories, categoriesById, transfers, accounts,
-    settings, updateSettings, currency, today, selectedPeriod, setSelectedPeriod
+    settings, updateSettings, currency, today, selectedPeriod, setSelectedPeriod, deleteTransaction, showToast
   } = useBarya();
+  const [deleting, setDeleting] = useState<Transaction | null>(null);
+  const deleteWithUndo = (t: Transaction) => {
+    const undo = deleteTransaction(t.id);
+    showToast('Transaction deleted', undo ?? undefined);
+  };
 
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState('');
@@ -64,7 +70,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
     let inc = 0;
     let exp = 0;
     for (const t of filterByPeriod(past, selectedPeriod, today, monday)) {
-      if (isLoanEntry(t, categoriesById)) continue;
+      if (!isOwnEntry(t, categoriesById)) continue;
       if (t.type === 'INCOME') inc += t.amount;
       else exp += t.amount;
     }
@@ -106,7 +112,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
   }, [transfers, accounts, searching, q, filter, dateFilter, today, monday]);
 
   const netText = (list: Transaction[]) => {
-    const counted = list.filter((t) => !isLoanEntry(t, categoriesById));
+    const counted = list.filter((t) => isOwnEntry(t, categoriesById));
     if (!counted.length) return '';
     const net = counted.reduce((s, t) => s + (t.type === 'INCOME' ? t.amount : -t.amount), 0);
     return formatCurrency(net, currency, net > 0.005);
@@ -308,7 +314,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
           {days.length === 0 && !showUpcoming ? (
             <DimeEmptyState
               icon="ic_sf_tray"
-              title={filter === 'UPCOMING' ? 'No upcoming logs' : 'No logs yet'}
+              title={filter === 'UPCOMING' ? 'No upcoming transactions' : 'No transactions yet'}
               actionLabel={filter === 'ALL' ? 'Add Transaction' : undefined}
               onAction={onAdd}
             />
@@ -316,7 +322,15 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
             days.slice(0, shownDays).map(([day, { items, moves }]) => (
               <section key={day} style={{ marginBottom: 20 }}>
                 <DayHeader title={dayTitle(day)} total={netText(items)} style={{ padding: '12px 10px 0' }} />
-                {items.map((t) => <EntryRow key={t.id} tx={t} future={day > today} onClick={() => edit(t)} />)}
+                {items.map((t) => (
+                  <EntryRow
+                    key={t.id}
+                    tx={t}
+                    future={day > today}
+                    onClick={() => edit(t)}
+                    onSwipeDelete={(sure) => (sure && !t.debtPart ? deleteWithUndo(t) : setDeleting(t))}
+                  />
+                ))}
                 {moves.map((t) => (
                   <TransactionRow
                     key={`move_${t.id}`}
@@ -334,6 +348,14 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
         </div>
       )}
 
+      {deleting && (
+        <DeleteDialog
+          title={deleting.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
+          message={deleting.debtPart ? 'It belongs to a debt, which changes with it. You can undo this right after deleting.' : 'You can undo this right after deleting.'}
+          onDismiss={() => setDeleting(null)}
+          onDelete={() => { const t = deleting; setDeleting(null); deleteWithUndo(t); }}
+        />
+      )}
       {undoing && <UndoTransferDialog transfer={undoing} onDismiss={() => setUndoing(null)} />}
     </div>
   );

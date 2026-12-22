@@ -27,11 +27,14 @@ import {
   exportToCsv,
   findDueRecurringInstances,
   parseCsvImport,
-  reopenedPaidAmount,
   repeatEdit,
   roundToCents,
+  setHiddenAccountIds,
+  startingBalance,
   todayEpochDay
 } from './analytics';
+import * as DebtLedger from './debtLedger';
+import { change as ledgerChange, isEmptyChange, Ledger, LedgerChange, NEW_DEBT } from './debtLedger';
 import { decodeBackup, encodeBackup } from './backup';
 import { createInitialState, loadPersistedState, PersistedState, savePersistedState } from './db';
 
@@ -65,26 +68,38 @@ interface BaryaContextValue {
   // Actions
   updateSettings: (updater: (s: AppSettings) => AppSettings) => void;
   saveTransaction: (tx: Omit<Transaction, 'id' | 'createdAtMillis'> & { id?: number; createdAtMillis?: number }) => void;
-  deleteTransaction: (id: number) => Transaction | null;
-  restoreTransaction: (tx: Transaction) => void;
+  /** Saves a new expense on a managed account and adds what it took as owed back to that account, under I Owe. */
+  saveTransactionAsDebt: (tx: Omit<Transaction, 'id' | 'createdAtMillis'>, held: Account) => void;
+  /** Deletes an entry with what is linked to it; the result brings it all back. */
+  deleteTransaction: (id: number) => (() => void) | null;
   stopRepeating: (rootId: number) => void;
   addCategory: (cat: Omit<Category, 'id'>) => number;
   updateCategory: (cat: Category) => void;
   deleteCategory: (id: number) => boolean;
   saveBudget: (b: Omit<Budget, 'id'> & { id?: number }) => void;
   deleteBudget: (id: number) => void;
-  saveDebt: (d: Omit<Debt, 'id'> & { id?: number }, alsoLogTx?: boolean, accountId?: number | null) => void;
-  recordDebtPayment: (debt: Debt, amount: number, alsoLogTx: boolean, accountId?: number | null) => void;
+  saveDebt: (d: Omit<Debt, 'id'> & { id?: number }, alsoLogTx?: boolean, accountId?: number | null, managedSide?: boolean) => void;
+  recordDebtPayment: (debt: Debt, amount: number, alsoLogTx: boolean, accountId?: number | null, returned?: boolean) => void;
   reopenDebt: (debt: Debt) => void;
   deleteDebt: (id: number, removeLinked?: boolean) => void;
+  /** How a debt's money first moved: the account, whether it was an expense paid there, or the managed account it left. */
+  debtOrigin: (debt: Debt) => DebtOrigin | null;
+  /** Changes the account a debt's money came from or went into, after it was recorded. */
+  setDebtAccount: (debt: Debt, accountId: number | null, deduct: boolean) => void;
+  /** Takes [amount] out of a managed account into one of the user's own, as an I Owe debt to it. */
+  borrowFromAccount: (held: Account, amount: number, intoAccountId: number, note: string) => void;
   saveAccount: (a: Omit<Account, 'id'> & { id?: number }) => void;
   deleteAccount: (id: number) => void;
   moveMoney: (fromId: number, toId: number, amount: number) => Transfer | null;
   deleteTransfer: (id: number) => void;
+  restoreTransfer: (t: Transfer) => void;
   saveGoal: (g: Omit<Goal, 'id'> & { id?: number }, initialAccountId?: number | null) => void;
   moveGoalMoney: (goalId: number, amount: number, accountId?: number | null) => void;
   deleteGoal: (goalId: number, returnToAccountId?: number | null) => void;
-  saveStartingSetup: (budget: Omit<Budget, 'id'> | null, accounts: Omit<Account, 'id'>[]) => void;
+  /** The first launch's setup, in one step; [replacing] are accounts an earlier pass saved. Returns the new account ids. */
+  saveStartingSetup: (budget: Omit<Budget, 'id'> | null, accounts: Omit<Account, 'id'>[], replacing: number[]) => number[];
+  /** Test copy only: sample entries, accounts, budgets, debts and goals. */
+  loadSampleData: () => void;
 
   // Backup / CSV / Reset
   buildBackupJson: () => string;
@@ -112,7 +127,49 @@ function withDueRecurring(state: PersistedState, today: number): PersistedState 
   return { ...state, transactions: sortTransactions(txs), nextId };
 }
 
-const nearly = (a: number, b: number) => Math.abs(a - b) < 0.005;
+export interface DebtOrigin {
+  accountId: number | null;
+  spent: boolean;
+  transferFrom: number | null;
+}
+
+/** Saves a ledger change in one step: deletions first, then debts, then the entries and transfers linked to them. */
+function applyLedgerTo(prev: PersistedState, c: LedgerChange): PersistedState {
+  if (isEmptyChange(c)) return prev;
+  let nextId = prev.nextId;
+  let debts = prev.debts.filter((d) => !c.deletedDebtIds.has(d.id));
+  let transactions = prev.transactions.filter((t) => !c.deletedTransactionIds.has(t.id));
+  let transfers = prev.transfers.filter((t) => !c.deletedTransferIds.has(t.id));
+  let newDebt: number | null = null;
+  for (const d of c.debts) {
+    const id = d.id > 0 ? d.id : nextId++;
+    if (d.id <= 0) newDebt = id;
+    const saved = { ...d, id, totalAmount: roundToCents(d.totalAmount), paidAmount: roundToCents(d.paidAmount) };
+    debts = debts.some((x) => x.id === id) ? debts.map((x) => (x.id === id ? saved : x)) : [saved, ...debts];
+  }
+  const debtOf = (id: number | null | undefined) => (id === NEW_DEBT ? newDebt : id ?? null);
+  // New entries go first in their day, in the order given.
+  const latest = new Map<number, number>();
+  for (const t of c.transactions) {
+    let tx = { ...t, debtId: debtOf(t.debtId), amount: roundToCents(t.amount) };
+    if (!t.id) {
+      const last = latest.get(t.dateEpochDay) ??
+        transactions.reduce((m, x) => (x.dateEpochDay === t.dateEpochDay ? Math.max(m, x.createdAtMillis) : m), 0);
+      const at = Math.max(t.createdAtMillis || Date.now(), last + 1);
+      latest.set(t.dateEpochDay, at);
+      tx = { ...tx, id: nextId++, createdAtMillis: at };
+    }
+    transactions = transactions.some((x) => x.id === tx.id) ? transactions.map((x) => (x.id === tx.id ? tx : x)) : [...transactions, tx];
+  }
+  for (const t of c.transfers) {
+    const tr = { ...t, id: t.id || nextId++, debtId: debtOf(t.debtId) };
+    transfers = transfers.some((x) => x.id === tr.id) ? transfers.map((x) => (x.id === tr.id ? tr : x)) : [tr, ...transfers];
+  }
+  return { ...prev, debts, transactions: sortTransactions(transactions), transfers, nextId };
+}
+
+const ledgerOf = (s: PersistedState) => new Ledger(s.debts, s.transactions, s.transfers, s.categories, s.accounts);
+const newPair = () => Math.floor(Math.random() * 2 ** 52) + 1;
 
 export const BaryaContext = createContext<BaryaContextValue | null>(null);
 
@@ -146,8 +203,11 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     loadPersistedState().then((loaded) => {
       if (!mounted) return;
       const t = todayEpochDay();
-      const due = withDueRecurring(loaded, t);
+      // Debts recorded before entries were linked to them are linked once.
+      const linked = loaded.debtsLinked ? loaded : { ...applyLedgerTo(loaded, DebtLedger.linkExisting(ledgerOf(loaded))), debtsLinked: true };
+      const due = withDueRecurring(linked, t);
       if (due !== loaded) savePersistedState(due);
+      setHiddenAccountIds(new Set(due.accounts.filter((a) => a.included === false).map((a) => a.id)));
       setState({ ...due, transactions: sortTransactions(due.transactions) });
       setToday(t);
       setReady(true);
@@ -196,7 +256,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.dataset.font = state.settings.appFont.toLowerCase();
       const meta = document.getElementById('theme-color-meta');
       if (meta) {
-        meta.setAttribute('content', resolved === 'dark' ? '#000000' : resolved === 'pink' ? '#FCF5EE' : '#FFFFFF');
+        meta.setAttribute('content', ({ dark: '#000000', pink: '#FCF5EE', coastal: '#EAE0CF' } as Record<string, string>)[resolved] ?? '#E6E7EC');
       }
     };
     apply();
@@ -214,6 +274,8 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [state.accounts, state.transactions, state.transfers, today]);
 
   const { overallBudgetStatus, categoryBudgetStatuses } = useMemo(() => {
+    // Hiding or showing an account changes what budgets count.
+    setHiddenAccountIds(new Set(state.accounts.filter((a) => a.included === false).map((a) => a.id)));
     const all = state.budgets.map((b) =>
       calculateBudgetStatus(
         b,
@@ -229,7 +291,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       overallBudgetStatus: all.find((s) => s.budget.categoryId == null) ?? null,
       categoryBudgetStatuses: all.filter((s) => s.budget.categoryId != null)
     };
-  }, [state.budgets, state.transactions, categoriesById, today, state.settings.startWeekOnMonday, state.debts, state.settings.incomeAddsToBudget]);
+  }, [state.budgets, state.transactions, categoriesById, today, state.settings.startWeekOnMonday, state.debts, state.settings.incomeAddsToBudget, state.accounts]);
 
   const debtSummary = useMemo(() => calculateDebtSummary(state.debts), [state.debts]);
 
@@ -245,6 +307,15 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const completeWelcome = () => setState((prev) => ({ ...prev, hasCompletedWelcome: true }));
 
   const saveTransaction: BaryaContextValue['saveTransaction'] = (tx) => {
+    const linked = tx.id ? stateRef.current.transactions.find((t) => t.id === tx.id) : undefined;
+    if (linked && linked.debtId != null) {
+      setState((prev) => {
+        const old = prev.transactions.find((t) => t.id === tx.id)!;
+        const edited: Transaction = { ...old, ...tx, id: old.id, amount: roundToCents(tx.amount), createdAtMillis: old.createdAtMillis };
+        return applyLedgerTo(prev, DebtLedger.editEntry(ledgerOf(prev), edited, newPair()));
+      });
+      return;
+    }
     setState((prev) => {
       let nextId = prev.nextId;
       let txs = [...prev.transactions];
@@ -263,18 +334,29 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const deleteTransaction = (id: number): Transaction | null => {
-    const removed = stateRef.current.transactions.find((t) => t.id === id) ?? null;
-    setState((prev) => ({ ...prev, transactions: prev.transactions.filter((t) => t.id !== id) }));
-    return removed;
+  const saveTransactionAsDebt: BaryaContextValue['saveTransactionAsDebt'] = (tx, held) => {
+    setState((prev) => {
+      const category = prev.categories.find((c) => c.id === tx.categoryId)?.name ?? '';
+      return applyLedgerTo(prev, ledgerChange({
+        debts: [{
+          id: 0, personName: held.name, note: tx.note.trim() ? tx.note : category, emoji: held.type.emoji,
+          colorHex: 0xFF279AF4, totalAmount: roundToCents(tx.amount), paidAmount: 0, direction: 'I_OWE',
+          createdEpochDay: tx.dateEpochDay, dueEpochDay: null, isSettled: false, paidBeforeSettle: null, managedAccountId: held.id
+        }],
+        transactions: [{ ...tx, id: 0, createdAtMillis: Date.now(), debtId: NEW_DEBT, debtPart: 'ORIGIN' }]
+      }));
+    });
   };
 
-  const restoreTransaction = (tx: Transaction) => {
-    setState((prev) =>
-      prev.transactions.some((t) => t.id === tx.id)
-        ? prev
-        : { ...prev, transactions: sortTransactions([tx, ...prev.transactions]) }
-    );
+  const deleteTransaction = (id: number): (() => void) | null => {
+    const now = stateRef.current;
+    const tx = now.transactions.find((t) => t.id === id);
+    if (!tx) return null;
+    const ledger = ledgerOf(now);
+    const c = DebtLedger.deleteEntry(ledger, tx);
+    const back = DebtLedger.undo(ledger, c);
+    setState((prev) => applyLedgerTo(prev, c));
+    return () => setState((prev) => applyLedgerTo(prev, back));
   };
 
   const stopRepeating = (rootId: number) => {
@@ -335,155 +417,142 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setState((prev) => ({ ...prev, budgets: prev.budgets.filter((b) => b.id !== id) }));
   };
 
-  const saveDebt: BaryaContextValue['saveDebt'] = (d, alsoLogTx = false, accountId = null) => {
+  const managedAccountFor = (st: PersistedState, debt: Debt | Omit<Debt, 'id'>): Account | undefined => {
+    if (debt.direction !== 'I_OWE') return undefined;
+    const managed = st.accounts.filter((a) => a.isHeld);
+    return managed.find((a) => a.id === debt.managedAccountId) ??
+      managed.find((a) => a.name.toLowerCase() === debt.personName.trim().toLowerCase());
+  };
+
+  /** Lending money out is cash leaving (Expense); borrowing money is cash received (Income). */
+  const loanEntry = (ledger: Ledger, debt: Debt, amount: number, accountId: number | null, debtId: number): Transaction | null => {
+    const lent = debt.direction === 'OWED_TO_ME';
+    const type: TransactionType = lent ? 'EXPENSE' : 'INCOME';
+    const categoryId = ledger.loanCategoryId(type);
+    if (categoryId == null) return null;
+    const suffix = debt.note.trim() ? ` (${debt.note})` : '';
+    return {
+      id: 0, amount: roundToCents(amount), note: `${lent ? 'Lent to' : 'Borrowed from'} ${debt.personName}${suffix}`,
+      categoryId, type, dateEpochDay: debt.createdEpochDay, createdAtMillis: Date.now(), repeatCycle: 'NONE',
+      accountId, debtId, debtPart: 'ORIGIN'
+    };
+  };
+
+  const paymentNote = (debt: Debt) =>
+    debt.direction === 'OWED_TO_ME' ? `Paid back by ${debt.personName}` : `Debt payment to ${debt.personName}`;
+
+  /** A payment's entry, and its other side when the debt is owed to a managed account. */
+  const paymentEntries = (ledger: Ledger, debt: Debt, amount: number, type: TransactionType, note: string, accountId: number | null, returned: boolean): Transaction[] => {
+    const categoryId = ledger.loanCategoryId(type);
+    if (categoryId == null) return [];
+    const payment: Transaction = {
+      id: 0, amount, note, categoryId, type, dateEpochDay: todayEpochDay(), createdAtMillis: Date.now(), repeatCycle: 'NONE', accountId
+    };
+    return DebtLedger.paymentEntries(ledger, debt, payment, newPair(), returned);
+  };
+
+  const saveDebt: BaryaContextValue['saveDebt'] = (input, alsoLogTx = false, accountId = null, managedSide = false) => {
     setState((prev) => {
-      let nextId = prev.nextId;
-      const isNew = !d.id || d.id <= 0;
-      const previous = isNew ? null : prev.debts.find((x) => x.id === d.id) ?? null;
-      const savedDebt: Debt = {
-        ...d,
-        id: isNew ? nextId++ : d.id!,
-        totalAmount: roundToCents(d.totalAmount),
-        paidAmount: roundToCents(d.paidAmount)
-      };
-      const debts = isNew ? [savedDebt, ...prev.debts] : prev.debts.map((x) => (x.id === savedDebt.id ? savedDebt : x));
-      const transactions = [...prev.transactions];
-
-      const outstanding = roundToCents(Math.max(0, savedDebt.totalAmount - savedDebt.paidAmount));
-      if (alsoLogTx && isNew && !savedDebt.isSettled && outstanding > 0.005) {
-        const txType: TransactionType = savedDebt.direction === 'OWED_TO_ME' ? 'EXPENSE' : 'INCOME';
-        const cid = debtCategoryId(prev.categories, txType);
-        if (cid != null) {
-          const prefix = savedDebt.direction === 'OWED_TO_ME' ? 'Lent to' : 'Borrowed from';
-          const suffix = savedDebt.note.trim() ? ` (${savedDebt.note.trim()})` : '';
-          transactions.unshift({
-            id: nextId++,
-            amount: outstanding,
-            note: `${prefix} ${savedDebt.personName}${suffix}`,
-            categoryId: cid,
-            type: txType,
-            dateEpochDay: savedDebt.createdEpochDay,
-            createdAtMillis: Date.now(),
-            repeatCycle: 'NONE',
-            accountId
-          });
+      const ledger = ledgerOf(prev);
+      const debt: Debt = {
+        ...input,
+        id: input.id && input.id > 0 ? input.id : 0,
+        totalAmount: roundToCents(input.totalAmount),
+        paidAmount: roundToCents(input.paidAmount)
+      } as Debt;
+      if (!debt.id) {
+        // Owed to a managed account, picked or typed by its name: linked to it, so repayments return there.
+        const managed = managedAccountFor(prev, debt);
+        if (managed) {
+          return applyLedgerTo(prev, DebtLedger.borrow(ledger, { ...debt, personName: managed.name, managedAccountId: managed.id }, accountId, managedSide));
         }
-      } else if (alsoLogTx && !isNew && previous) {
-        const delta = roundToCents(savedDebt.paidAmount - previous.paidAmount);
-        if (Math.abs(delta) > 0.005) {
-          const inc = delta > 0;
-          const txType: TransactionType =
-            savedDebt.direction === 'OWED_TO_ME' ? (inc ? 'INCOME' : 'EXPENSE') : (inc ? 'EXPENSE' : 'INCOME');
-          const cid = debtCategoryId(prev.categories, txType);
-          if (cid != null) {
-            const noteText = inc
-              ? savedDebt.direction === 'OWED_TO_ME'
-                ? `Paid back by ${savedDebt.personName}`
-                : `Debt payment to ${savedDebt.personName}`
-              : `Debt adjustment (${savedDebt.personName})`;
-            transactions.unshift({
-              id: nextId++,
-              amount: Math.abs(delta),
-              note: noteText,
-              categoryId: cid,
-              type: txType,
-              dateEpochDay: today,
-              createdAtMillis: Date.now(),
-              repeatCycle: 'NONE',
-              accountId
-            });
-          }
-        }
+        // Only what is still owed changed hands as a loan: anything already paid back came back too.
+        const outstanding = roundToCents(Math.max(0, debt.totalAmount - debt.paidAmount));
+        const logged = alsoLogTx && !debt.isSettled && outstanding > 0.005 ? loanEntry(ledger, debt, outstanding, accountId, NEW_DEBT) : null;
+        return applyLedgerTo(prev, ledgerChange({ debts: [debt], transactions: logged ? [logged] : [] }));
       }
-
-      return { ...prev, debts, transactions: sortTransactions(transactions), nextId };
+      const previous = ledger.debt(debt.id);
+      const paidDelta = roundToCents(debt.paidAmount - (previous?.paidAmount ?? debt.paidAmount));
+      let entries: Transaction[] = [];
+      if ((alsoLogTx || managedSide) && Math.abs(paidDelta) > 0.005) {
+        const repaying = paidDelta > 0;
+        const type: TransactionType = (debt.direction === 'OWED_TO_ME') === repaying ? 'INCOME' : 'EXPENSE';
+        entries = paymentEntries(ledger, debt, Math.abs(paidDelta), type, repaying ? paymentNote(debt) : `Debt adjustment (${debt.personName})`, accountId, managedSide);
+      }
+      return applyLedgerTo(prev, ledgerChange({ debts: [debt], transactions: entries }));
     });
   };
 
-  const recordDebtPayment: BaryaContextValue['recordDebtPayment'] = (debt, amount, alsoLogTx, accountId = null) => {
+  const recordDebtPayment: BaryaContextValue['recordDebtPayment'] = (debt, amount, alsoLogTx, accountId = null, returned = false) => {
+    // Never more than is still owed, and nothing at all on a settled debt (no zero-amount logs).
     const applied = roundToCents(Math.min(amount, debtRemaining(debt)));
     if (applied <= 0.005) return;
     const updated = applyDebtPayment(debt, applied);
+    // Receiving repayment from someone = Income; paying back your own debt = Expense
+    const type: TransactionType = debt.direction === 'OWED_TO_ME' ? 'INCOME' : 'EXPENSE';
     setState((prev) => {
-      let nextId = prev.nextId;
-      const debts = prev.debts.map((x) => (x.id === updated.id ? updated : x));
-      const transactions = [...prev.transactions];
-      if (alsoLogTx) {
-        const txType: TransactionType = debt.direction === 'OWED_TO_ME' ? 'INCOME' : 'EXPENSE';
-        const cid = debtCategoryId(prev.categories, txType);
-        if (cid != null) {
-          transactions.unshift({
-            id: nextId++,
-            amount: applied,
-            note: debt.direction === 'OWED_TO_ME' ? `Paid back by ${debt.personName}` : `Debt payment to ${debt.personName}`,
-            categoryId: cid,
-            type: txType,
-            dateEpochDay: today,
-            createdAtMillis: Date.now(),
-            repeatCycle: 'NONE',
-            accountId
-          });
-        }
-      }
-      return { ...prev, debts, transactions: sortTransactions(transactions), nextId };
+      const entries = alsoLogTx || returned ? paymentEntries(ledgerOf(prev), debt, applied, type, paymentNote(debt), accountId, returned) : [];
+      return applyLedgerTo(prev, ledgerChange({ debts: [updated], transactions: entries }));
     });
   };
 
-  const reopenDebt = (debt: Debt) => {
-    setState((prev) => {
-      const d = prev.debts.find((x) => x.id === debt.id);
-      if (!d) return prev;
-      // The payment that settled it, when it was logged, goes away with the reopening.
-      const type: TransactionType = d.direction === 'OWED_TO_ME' ? 'INCOME' : 'EXPENSE';
-      const note = d.direction === 'OWED_TO_ME' ? `Paid back by ${d.personName}` : `Debt payment to ${d.personName}`;
-      const cid = debtCategoryId(prev.categories, type);
-      const before = d.paidBeforeSettle;
-      const logged = prev.transactions
-        .filter((t) =>
-          t.type === type && t.categoryId === cid && t.note === note && t.dateEpochDay >= d.createdEpochDay &&
-          (before != null ? nearly(t.amount, d.paidAmount - before) : t.amount <= d.paidAmount + 0.005))
-        .sort((a, b) => b.createdAtMillis - a.createdAtMillis || b.id - a.id)[0];
-      return {
-        ...prev,
-        transactions: logged ? prev.transactions.filter((t) => t.id !== logged.id) : prev.transactions,
-        debts: prev.debts.map((x) =>
-          x.id === d.id
-            ? { ...d, isSettled: false, paidAmount: reopenedPaidAmount(d, logged?.amount ?? null), paidBeforeSettle: null }
-            : x
-        )
-      };
-    });
-  };
+  const reopenDebt = (debt: Debt) => setState((prev) => applyLedgerTo(prev, DebtLedger.reopen(ledgerOf(prev), debt)));
 
   const deleteDebt = (id: number, removeLinked = false) => {
     setState((prev) => {
-      const d = prev.debts.find((x) => x.id === id);
-      const debts = prev.debts.filter((x) => x.id !== id);
-      if (!d || !removeLinked) return { ...prev, debts };
-      const suffix = d.note.trim() ? ` (${d.note.trim()})` : '';
-      const owed = d.direction === 'OWED_TO_ME';
-      const notes = new Set([
-        `${owed ? 'Lent to' : 'Borrowed from'} ${d.personName}${suffix}`,
-        owed ? `Paid back by ${d.personName}` : `Debt payment to ${d.personName}`,
-        `Debt adjustment (${d.personName})`
-      ]);
-      const loans = new Set(prev.categories.filter((c) => c.systemKey === SYSTEM_KEY_DEBT).map((c) => c.id));
-      return {
-        ...prev,
-        debts,
-        transactions: prev.transactions.filter(
-          (t) => !(loans.has(t.categoryId) && t.dateEpochDay >= d.createdEpochDay && notes.has(t.note))
-        )
-      };
+      const ledger = ledgerOf(prev);
+      const debt = ledger.debt(id);
+      return debt ? applyLedgerTo(prev, DebtLedger.deleteDebt(ledger, debt, removeLinked)) : prev;
     });
+  };
+
+  const debtOrigin = (debt: Debt): DebtOrigin | null => {
+    const ledger = ledgerOf(stateRef.current);
+    const entry = ledger.entriesOf(debt.id).find((e) => e.debtPart === 'ORIGIN');
+    if (entry) {
+      // Taken out of the managed account without saying where it went.
+      if (debt.direction === 'I_OWE' && ledger.isLoan(entry) && entry.type === 'EXPENSE') {
+        return { accountId: null, spent: false, transferFrom: entry.accountId ?? null };
+      }
+      return { accountId: entry.accountId ?? null, spent: !ledger.isLoan(entry), transferFrom: null };
+    }
+    const move = ledger.transfersOf(debt.id)[0];
+    return move ? { accountId: move.toAccountId, spent: false, transferFrom: move.fromAccountId } : null;
+  };
+
+  const setDebtAccount = (debt: Debt, accountId: number | null, deduct: boolean) => {
+    setState((prev) => {
+      // [debt] may carry edits that are still being saved.
+      const ledger = new Ledger(prev.debts.map((d) => (d.id === debt.id ? debt : d)), prev.transactions, prev.transfers, prev.categories, prev.accounts);
+      const entry = ledger.entriesOf(debt.id).find((e) => e.debtPart === 'ORIGIN');
+      const transfer = ledger.transfersOf(debt.id)[0];
+      if ((!entry || ledger.isLoan(entry)) && ledger.accounts.some((a) => a.id === debt.managedAccountId)) {
+        return applyLedgerTo(prev, DebtLedger.setBorrowed(ledger, debt, accountId, deduct));
+      }
+      if (entry) return applyLedgerTo(prev, DebtLedger.editEntry(ledger, { ...entry, accountId }, newPair()));
+      if (accountId == null) return prev;
+      if (transfer) {
+        return accountId !== transfer.fromAccountId ? applyLedgerTo(prev, ledgerChange({ transfers: [{ ...transfer, toAccountId: accountId }] })) : prev;
+      }
+      const loan = loanEntry(ledger, debt, debt.totalAmount, accountId, debt.id);
+      return applyLedgerTo(prev, ledgerChange({ transactions: loan ? [loan] : [] }));
+    });
+  };
+
+  const borrowFromAccount = (held: Account, amount: number, intoAccountId: number, note: string) => {
+    const value = roundToCents(amount);
+    if (value <= 0 || intoAccountId === held.id) return;
+    setState((prev) => applyLedgerTo(prev, DebtLedger.borrow(ledgerOf(prev), {
+      id: 0, personName: held.name, note: note.trim(), emoji: held.type.emoji, colorHex: 0xFF279AF4, totalAmount: value, paidAmount: 0,
+      direction: 'I_OWE', createdEpochDay: todayEpochDay(), dueEpochDay: null, isSettled: false, paidBeforeSettle: null, managedAccountId: held.id
+    }, intoAccountId, true)));
   };
 
   const saveAccount: BaryaContextValue['saveAccount'] = (a) => {
     setState((prev) => {
       const flows = accountNetFlows(prev.transactions, today, prev.transfers);
       if (a.id && a.id > 0) {
-        const net = flows.get(a.id) ?? 0;
-        const starting = roundToCents(a.balance - net);
+        const starting = startingBalance(a.balance, flows.get(a.id) ?? 0);
         return {
           ...prev,
           accounts: prev.accounts.map((x) => (x.id === a.id ? { ...a, id: x.id, balance: starting } : x))
@@ -498,7 +567,17 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const deleteAccount = (id: number) => {
-    setState((prev) => ({ ...prev, accounts: prev.accounts.filter((a) => a.id !== id) }));
+    setState((prev) => {
+      // The budget keeps the kind of money it drew on (cash, e-wallet), as budgets made before accounts did.
+      const kind = prev.accounts.find((a) => a.id === id)?.type.source ?? 'CASH';
+      return {
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== id),
+        budgets: prev.budgets.map((b) => (b.sourceAccountId === id ? { ...b, sourceAccountId: null, source: kind } : b)),
+        // Debts owed to it are no longer tied to it.
+        debts: prev.debts.map((d) => (d.managedAccountId === id ? { ...d, managedAccountId: null } : d))
+      };
+    });
   };
 
   const moveMoney = (fromAccountId: number, toAccountId: number, amount: number): Transfer | null => {
@@ -516,8 +595,17 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return created;
   };
 
+  /** Undoes a transfer: the money goes back. One made by borrowing takes its debt with it. */
   const deleteTransfer = (id: number) => {
-    setState((prev) => ({ ...prev, transfers: prev.transfers.filter((t) => t.id !== id) }));
+    setState((prev) => {
+      const ledger = ledgerOf(prev);
+      const transfer = prev.transfers.find((t) => t.id === id);
+      return transfer ? applyLedgerTo(prev, DebtLedger.deleteTransfer(ledger, transfer)) : prev;
+    });
+  };
+
+  const restoreTransfer = (t: Transfer) => {
+    setState((prev) => (prev.transfers.some((x) => x.id === t.id) ? prev : { ...prev, transfers: [t, ...prev.transfers] }));
   };
 
   const saveGoal: BaryaContextValue['saveGoal'] = (g, initialAccountId = null) => {
@@ -608,30 +696,34 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const saveStartingSetup: BaryaContextValue['saveStartingSetup'] = (budget, newAccounts) => {
+  const saveStartingSetup: BaryaContextValue['saveStartingSetup'] = (budget, newAccounts, replacing) => {
+    const firstId = stateRef.current.nextId;
+    const ids = newAccounts.map((_, i) => firstId + i);
     setState((prev) => {
       let nextId = prev.nextId;
-      const createdAccounts: Account[] = newAccounts.map((a) => ({
-        ...a,
-        id: nextId++,
-        balance: roundToCents(a.balance)
-      }));
-      const budgets = [...prev.budgets];
+      const gone = new Set(replacing);
+      const createdAccounts: Account[] = newAccounts.map((a) => ({ ...a, id: nextId++, balance: roundToCents(a.balance) }));
+      let budgets = prev.budgets.filter((b) => b.sourceAccountId == null || !gone.has(b.sourceAccountId));
       if (budget && budget.limitAmount > 0) {
-        budgets.push({
-          ...budget,
-          id: nextId++,
-          limitAmount: roundToCents(budget.limitAmount),
-          sourceAccountId: null
-        });
+        // One overall budget: setting it up again replaces the first.
+        const existing = budgets.find((b) => b.categoryId == null);
+        const saved = { ...budget, id: existing?.id ?? nextId++, limitAmount: roundToCents(budget.limitAmount), sourceAccountId: null };
+        budgets = existing ? budgets.map((b) => (b.id === existing.id ? saved : b)) : [...budgets, saved];
       }
       return {
         ...prev,
-        accounts: [...prev.accounts, ...createdAccounts],
+        accounts: [...prev.accounts.filter((a) => !gone.has(a.id)), ...createdAccounts],
         budgets,
-        hasCompletedWelcome: true,
         nextId
       };
+    });
+    return ids;
+  };
+
+  const loadSampleData = () => {
+    import('./sampleData').then(({ buildSampleState }) => {
+      const sample = buildSampleState(stateRef.current, todayEpochDay());
+      setState({ ...sample, debtsLinked: true });
     });
   };
 
@@ -675,8 +767,11 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       goalMoves: snap.goalMoves ?? prev.goalMoves,
       settings: snap.settings ? { ...prev.settings, ...snap.settings } : prev.settings,
       nextId: Math.max(maxId + 1, prev.nextId),
-      hasCompletedWelcome: true
+      hasCompletedWelcome: true,
+      // A backup from before entries were linked to their debts is linked now.
+      debtsLinked: false
     }, today));
+    setState((prev) => ({ ...applyLedgerTo(prev, DebtLedger.linkExisting(ledgerOf(prev))), debtsLinked: true }));
     return snap.transactions.length;
   };
 
@@ -755,8 +850,8 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         clearToast,
         updateSettings,
         saveTransaction,
+        saveTransactionAsDebt,
         deleteTransaction,
-        restoreTransaction,
         stopRepeating,
         addCategory,
         updateCategory,
@@ -767,14 +862,19 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         recordDebtPayment,
         reopenDebt,
         deleteDebt,
+        debtOrigin,
+        setDebtAccount,
+        borrowFromAccount,
         saveAccount,
         deleteAccount,
         moveMoney,
         deleteTransfer,
+        restoreTransfer,
         saveGoal,
         moveGoalMoney,
         deleteGoal,
         saveStartingSetup,
+        loadSampleData,
         buildBackupJson,
         markBackupDone,
         restoreBackupJson,

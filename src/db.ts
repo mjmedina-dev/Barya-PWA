@@ -8,7 +8,9 @@ import {
   defaultCategories,
   Goal,
   GoalMove,
+  MANAGED_EMOJI,
   SYSTEM_KEY_DEBT,
+  SYSTEM_KEY_HELD,
   Transaction,
   Transfer
 } from './types';
@@ -26,6 +28,8 @@ export interface PersistedState {
   nextId: number;
   lastBackupAt: number;
   hasCompletedWelcome: boolean;
+  /** Debts recorded before entries were linked to them have been linked. */
+  debtsLinked?: boolean;
   savedAt?: number;
 }
 
@@ -49,7 +53,8 @@ export function createInitialState(): PersistedState {
     settings: { ...DEFAULT_SETTINGS },
     nextId: id + 10,
     lastBackupAt: 0,
-    hasCompletedWelcome: false
+    hasCompletedWelcome: false,
+    debtsLinked: true
   };
 }
 
@@ -79,6 +84,18 @@ function ensureDebtCategories(state: PersistedState): PersistedState {
         type,
         isDefault: true,
         systemKey: SYSTEM_KEY_DEBT
+      });
+    }
+    // The category managed money is logged under, so it never lands in Food or Paycheck.
+    if (!categories.some((c) => c.systemKey === SYSTEM_KEY_HELD && c.type === type)) {
+      categories.push({
+        id: nextId++,
+        name: 'Managed Funds',
+        emoji: MANAGED_EMOJI,
+        colorHex: 0xFF158AB1,
+        type,
+        isDefault: true,
+        systemKey: SYSTEM_KEY_HELD
       });
     }
   }

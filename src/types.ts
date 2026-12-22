@@ -6,11 +6,17 @@ export type LogSummaryMode = 'TOTAL_SPENT' | 'TOTAL_INCOME' | 'NET_TOTAL';
 export type NumberEntryMode = 'DECIMAL' | 'CENTS_SHIFT';
 export type BudgetPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type BudgetCycleAnchor = 'STARTS_ON' | 'ENDS_ON';
-export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK' | 'PINK';
+export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK' | 'PINK' | 'COASTAL';
 export type AppFontChoice = 'ROUNDED' | 'ATKINSON' | 'SYSTEM';
 export type MoneySource = 'CASH' | 'DEBIT_CARD' | 'CREDIT_CARD' | 'E_WALLET' | 'BANK' | 'SAVINGS';
 
 export const SYSTEM_KEY_DEBT = 'DEBT';
+/** Money kept for someone else (a group fund, collections, a client's money): never the user's spending or income. */
+export const SYSTEM_KEY_HELD = 'HELD';
+export const MANAGED_EMOJI = '🗂️';
+
+/** What a transaction is to the debt it's linked to: how it began, a payment, or a payment's other side on a managed account. */
+export type DebtPart = 'ORIGIN' | 'PAYMENT' | 'RETURN';
 
 export interface CurrencyOption {
   code: string;
@@ -109,6 +115,11 @@ export interface Transaction {
   templateId?: number | null;
   lastGeneratedEpochDay?: number | null;
   accountId?: number | null;
+  /** The debt this entry belongs to, and what it is to it; null for any other entry. */
+  debtId?: number | null;
+  debtPart?: DebtPart | null;
+  /** Shared by a payment and its other side on the managed account it repays. */
+  debtPair?: number | null;
 }
 
 export interface Budget {
@@ -140,6 +151,8 @@ export interface Debt {
   dueEpochDay?: number | null;
   isSettled: boolean;
   paidBeforeSettle?: number | null;
+  /** The managed account this money was taken from: repayments go back into it. */
+  managedAccountId?: number | null;
 }
 
 export interface Account {
@@ -150,6 +163,10 @@ export interface Account {
   balance: number;
   colorHex: number;
   lastDigits: string;
+  /** Money the user keeps for someone else (a group fund, collections, a client's money): never the user's own. */
+  isHeld?: boolean;
+  /** Counted in the accounts total and in budgets and insights; the eye on the account switches it. */
+  included?: boolean;
 }
 
 export interface Goal {
@@ -179,6 +196,8 @@ export interface Transfer {
   amount: number;
   dateEpochDay: number;
   createdAtMillis: number;
+  /** The debt this money was borrowed under; null for any other transfer. */
+  debtId?: number | null;
 }
 
 export interface AppSettings {
@@ -188,7 +207,20 @@ export interface AppSettings {
   numberEntryMode: NumberEntryMode;
   startWeekOnMonday: boolean;
   passcode: string;
+  /** Face ID / Touch ID / fingerprint, through the browser's own passkey prompt. */
+  biometricUnlock: boolean;
+  /** The passkey made for unlocking, as base64url. */
+  biometricCredential: string;
   autoLockSeconds: number;
+  budgetAlerts: boolean;
+  billReminders: boolean;
+  debtReminders: boolean;
+  /** A notification when the last backup is a month old. */
+  backupReminder: boolean;
+  reminderEnabled: boolean;
+  reminderRandomTime: boolean;
+  reminderHour: number;
+  reminderMinute: number;
   incomeAddsToBudget: boolean;
   showPlusMinusSign: boolean;
   showCalculator: boolean;
@@ -206,7 +238,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
   numberEntryMode: 'DECIMAL',
   startWeekOnMonday: false,
   passcode: '',
+  biometricUnlock: false,
+  biometricCredential: '',
   autoLockSeconds: 30,
+  budgetAlerts: true,
+  billReminders: true,
+  debtReminders: true,
+  backupReminder: true,
+  reminderEnabled: false,
+  reminderRandomTime: false,
+  reminderHour: 20,
+  reminderMinute: 0,
   incomeAddsToBudget: false,
   showPlusMinusSign: true,
   showCalculator: true,
@@ -214,7 +256,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showUpcomingLogs: true,
   animatedCharts: true,
   hapticsEnabled: true,
-  logSummaryMode: 'TOTAL_SPENT'
+  logSummaryMode: 'NET_TOTAL'
 };
 
 export interface DebtSummary {
@@ -249,6 +291,8 @@ export interface BudgetStatus {
   scheduled: number;
   lentOut: number;
   addedIncome: number;
+  /** Its first cycle begins after the reference date, so nothing counts yet. */
+  notStarted: boolean;
 }
 
 export const CATEGORY_COLORS: number[] = [
@@ -282,6 +326,33 @@ export function argbToCss(colorHex: number, alpha?: number): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+const luminance = (r: number, g: number, b: number) => {
+  const lin = (c: number) => { const v = c / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+};
+const parseCss = (css: string): [number, number, number] => {
+  const hex = css.trim().match(/^#([0-9a-f]{6})$/i);
+  if (hex) { const n = parseInt(hex[1], 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  const rgb = css.match(/\d+(\.\d+)?/g)?.map(Number) ?? [0, 0, 0];
+  return [rgb[0] ?? 0, rgb[1] ?? 0, rgb[2] ?? 0];
+};
+
+/** [colorHex], moved towards black or white just enough to read on [background] (a CSS colour): 4.5:1 or better. */
+export function readableOn(colorHex: number, background: string): string {
+  const bg = parseCss(background);
+  const lb = luminance(...bg) + 0.05;
+  const towards = lb - 0.05 > 0.4 ? 0 : 255;
+  const r0 = (colorHex >> 16) & 0xff, g0 = (colorHex >> 8) & 0xff, b0 = colorHex & 0xff;
+  let [r, g, b] = [r0, g0, b0];
+  for (let step = 0; step < 1; ) {
+    const lc = luminance(r, g, b) + 0.05;
+    if (Math.max(lc, lb) / Math.min(lc, lb) >= 4.5) break;
+    step += 0.05;
+    [r, g, b] = [r0 + (towards - r0) * step, g0 + (towards - g0) * step, b0 + (towards - b0) * step].map(Math.round);
+  }
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 export function defaultCategories(): Omit<Category, 'id'>[] {
   return [
     { name: 'Food', emoji: '🍔', colorHex: 0xFFFE724E, type: 'EXPENSE', isDefault: true },
@@ -298,6 +369,8 @@ export function defaultCategories(): Omit<Category, 'id'>[] {
     { name: 'Freelance', emoji: '💻', colorHex: 0xFF279AF4, type: 'INCOME', isDefault: true },
     { name: 'Allowance', emoji: '🎁', colorHex: 0xFFFDBC3B, type: 'INCOME', isDefault: true },
     { name: 'Investments', emoji: '📈', colorHex: 0xFF6A7CF9, type: 'INCOME', isDefault: true },
+    { name: 'Managed Funds', emoji: MANAGED_EMOJI, colorHex: 0xFF158AB1, type: 'EXPENSE', isDefault: true, systemKey: SYSTEM_KEY_HELD },
+    { name: 'Managed Funds', emoji: MANAGED_EMOJI, colorHex: 0xFF158AB1, type: 'INCOME', isDefault: true, systemKey: SYSTEM_KEY_HELD },
     { name: 'Debts & Loans', emoji: '🤝', colorHex: 0xFF859977, type: 'EXPENSE', isDefault: true, systemKey: SYSTEM_KEY_DEBT },
     { name: 'Debts & Loans', emoji: '🤝', colorHex: 0xFF859977, type: 'INCOME', isDefault: true, systemKey: SYSTEM_KEY_DEBT }
   ];

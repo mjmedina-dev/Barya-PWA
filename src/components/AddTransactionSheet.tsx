@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { argbToCss, CATEGORY_COLORS, RepeatCycle, Transaction, TransactionType } from '../types';
-import { amountInputText, evaluateCalculatorExpression, formatCurrency, formatDayHeading, groupThousands, roundToCents } from '../analytics';
+import { Account, argbToCss, CATEGORY_COLORS, readableOn, RepeatCycle, SYSTEM_KEY_DEBT, SYSTEM_KEY_HELD, Transaction, TransactionType } from '../types';
+import { amountInputText, canHoldMoney, epochDayToYmd, evaluateCalculatorExpression, formatCurrency, groupThousands, roundToCents } from '../analytics';
 import { REPEAT_CYCLES, REPEAT_LABEL, TYPE_OPTIONS } from '../labels';
 import { useBarya } from '../store';
+import { DimeIcon } from '../icons';
 import {
   DeleteDialog,
   DimeAlertDialog,
@@ -15,11 +16,22 @@ import {
   GlassPopoverRow,
   GlassSegmentedPicker,
   NewCategoryDialog,
+  NO_ACCOUNT,
   useScrollLock,
   useSwipeDown
 } from './DimePrimitives';
 
 const OPERATORS = '+−×÷';
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** "Today", "Yesterday", "Tomorrow", else "Mon, 3 Feb". */
+function sheetDate(day: number, today: number) {
+  if (day === today) return 'Today';
+  if (day === today - 1) return 'Yesterday';
+  if (day === today + 1) return 'Tomorrow';
+  const d = epochDayToYmd(day);
+  return `${DAYS[d.dow]}, ${d.day} ${MONTHS[d.month - 1]}`;
+}
 const evaluate = (text: string) => evaluateCalculatorExpression(text) ?? 0;
 const toCents = (amount: number) => Math.round(amount * 100);
 
@@ -32,8 +44,15 @@ interface Props {
 export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'EXPENSE', onClose }) => {
   const {
     categories, accounts, transactions, transactionsById, settings, currency, today,
-    saveTransaction, deleteTransaction, restoreTransaction, stopRepeating, addCategory, showToast
+    saveTransaction, saveTransactionAsDebt, deleteTransaction, stopRepeating, addCategory, showToast
   } = useBarya();
+  const [closing, setClosing] = useState(false);
+  // Slides the sheet down first, then removes it, instead of it vanishing in one frame.
+  const close = () => {
+    if (closing) return;
+    setClosing(true);
+    window.setTimeout(onClose, 220);
+  };
 
   const card = useRef<HTMLDivElement>(null);
   useScrollLock();
@@ -49,22 +68,46 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   const [note, setNote] = useState(editing?.note ?? '');
   const [date, setDate] = useState(editing?.dateEpochDay ?? today);
   const [repeat, setRepeat] = useState<RepeatCycle>(series?.repeatCycle ?? 'NONE');
-  const [accountId, setAccountId] = useState<number | null>(() =>
-    editing
-      ? editing.accountId ?? null
-      : transactions.find((t) => t.accountId != null && accounts.some((a) => a.id === t.accountId))?.accountId ?? accounts[0]?.id ?? null
-  );
+  // Which account the money moves through. An edited entry keeps its own (none stays none, so fixing an old entry never
+  // moves money); a new one takes the last one used, else the first. Managed accounts are only ever picked on purpose,
+  // so personal spending never lands on one by default.
+  const [accountId, setAccountId] = useState<number | null>(() => {
+    if (editing) return editing.accountId ?? null;
+    const own = accounts.filter((a) => !a.isHeld);
+    return transactions.find((t) => own.some((a) => a.id === t.accountId))?.accountId ?? own[0]?.id ?? accounts[0]?.id ?? null;
+  });
   const [operators, setOperators] = useState(false);
   const [menu, setMenu] = useState<'repeat' | 'account' | null>(null);
   const [dialog, setDialog] = useState<'date' | 'category' | 'newCategory' | 'delete' | 'stop' | null>(null);
+  // A new expense on a managed account, waiting for "is this a debt?".
+  const [askDebt, setAskDebt] = useState<{ entry: Omit<Transaction, 'id' | 'createdAtMillis'>; held: Account } | null>(null);
   const done = useRef(false);
 
-  const choices = useMemo(() => categories.filter((c) => c.type === type), [categories, type]);
-  const [pickedCategory, setPickedCategory] = useState(editing?.categoryId ?? 0);
-  // The last pick if it fits the type, then the entry's own category, then the first one.
+  // An entry that belongs to a debt keeps its type, and a loan or payment its category too.
+  const typeLocked = editing?.debtPart != null;
+  const categoryLocked = typeLocked && categories.some((c) => c.id === editing?.categoryId && c.systemKey === SYSTEM_KEY_DEBT);
+  const onManaged = accounts.some((a) => a.id === accountId && a.isHeld);
+  // Built-in categories are only set by their own flows: anything picked into them by hand would silently drop out of
+  // budgets and insights. Managed Funds is there for managed accounts, and an entry that already has one keeps it.
+  const choices = useMemo(
+    () =>
+      categories
+        .filter((c) => c.type === type && (c.systemKey == null || c.id === editing?.categoryId || (onManaged && c.systemKey === SYSTEM_KEY_HELD)))
+        .sort((a, b) => Number(onManaged && b.systemKey === SYSTEM_KEY_HELD) - Number(onManaged && a.systemKey === SYSTEM_KEY_HELD)),
+    [categories, type, editing?.categoryId, onManaged]
+  );
+  const [pickedCategory, setPickedCategory] = useState<number | null>(null);
+  // Money coming into a managed account is managed funds, unless another category was chosen.
+  const managedIncome = !editing && onManaged && type === 'INCOME' && pickedCategory == null
+    ? choices.find((c) => c.systemKey === SYSTEM_KEY_HELD) : undefined;
+  // The pick if it fits the type, then the entry's own category, then the first ordinary one.
   const category =
-    choices.find((c) => c.id === pickedCategory) ?? choices.find((c) => c.id === editing?.categoryId) ?? choices[0];
+    managedIncome ??
+    choices.find((c) => c.id === pickedCategory) ??
+    choices.find((c) => c.id === editing?.categoryId && c.type === type) ??
+    choices.find((c) => c.systemKey == null);
   const account = accounts.find((a) => a.id === accountId);
+  const pageBg = getComputedStyle(document.documentElement).getPropertyValue('--primary-bg') || '#ffffff';
 
   const centsShift = settings.numberEntryMode === 'CENTS_SHIFT' && currency.defaultDecimals > 0;
   const shifting = centsShift && !operators;
@@ -131,7 +174,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
     if (done.current || !canSubmit) return;
     done.current = true;
     const last = editing?.lastGeneratedEpochDay;
-    saveTransaction({
+    const entry = {
       id: editing?.id,
       amount,
       note: note.trim(),
@@ -143,10 +186,27 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
       templateId: editing?.templateId ?? null,
       lastGeneratedEpochDay:
         last == null || editing!.dateEpochDay !== date ? null : editing!.repeatCycle === 'NONE' ? Math.max(last, today) : last,
-      accountId: account?.id ?? null
-    });
-    onClose();
+      accountId: account?.id ?? null,
+      debtId: editing?.debtId ?? null,
+      debtPart: editing?.debtPart ?? null,
+      debtPair: editing?.debtPair ?? null
+    };
+    // A new expense on a managed account: asked whether it's a debt before it's saved. Income there is money coming in,
+    // and Managed Funds spending (paying it out, its own costs) is the owner's, so neither is owed.
+    if (account?.isHeld && !editing && type === 'EXPENSE' && category.systemKey !== SYSTEM_KEY_HELD) {
+      setAskDebt({ entry, held: account });
+      return;
+    }
+    saveTransaction(entry);
+    close();
   };
+
+  // Spending more than an account has: said before saving, never stopped (credit cards hold debt).
+  const overdrawn = (() => {
+    if (!account || type !== 'EXPENSE' || !canHoldMoney(account)) return false;
+    const counted = editing && editing.accountId === account.id && editing.type === 'EXPENSE' && editing.dateEpochDay <= today ? editing.amount : 0;
+    return amount > account.balance + counted + 0.005;
+  })();
 
   // Typing on a hardware keyboard works like the pad.
   useEffect(() => {
@@ -155,7 +215,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
       if (/^[\d.]$/.test(e.key)) typeDigit(e.key);
       else if (e.key === 'Backspace') backspace();
       else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
-      else if (e.key === 'Escape') onClose();
+      else if (e.key === 'Escape') close();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
@@ -166,177 +226,277 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   const metaStyle: React.CSSProperties = { padding: '12px 4px', fontSize: 17, fontWeight: 600, color: 'var(--subtitle-text)' };
   const repeating = repeat !== 'NONE';
 
-  return createPortal(
-    <div className="dime-sheet-scrim" style={{ padding: 0 }} onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={card} className="dime-full-sheet" role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}>
-        <div className="row" style={{ width: '100%', height: 44, flexShrink: 0, justifyContent: 'space-between', gap: 10 }}>
-          <DimeGlassCircleButton icon="ic_sf_xmark" label="Close" onClick={onClose} />
-          {settings.incomeTracking || editing?.type === 'INCOME' ? (
-            <GlassSegmentedPicker value={type} options={TYPE_OPTIONS} onSelect={setType} />
-          ) : (
-            <span style={{ fontSize: 20, fontWeight: 600 }}>Expense</span>
+  const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
+  useEffect(() => {
+    const resize = () => setSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  // Too short to stack: the number pad goes beside the amount, as tall as there's room for.
+  const onItsSide = size.w > size.h && size.h < 600;
+
+  const showTypePicker = !typeLocked && (settings.incomeTracking || editing?.type === 'INCOME');
+  const topBar = (
+    // A row, not a stack: with Delete showing too, the Expense/Income pill keeps clear of the buttons.
+    <div className="row" style={{ width: '100%', height: 44, flexShrink: 0 }}>
+      <DimeGlassCircleButton icon="ic_sf_xmark" label="Close" onClick={close} />
+      <div style={{ flex: 1, minWidth: 10 }} />
+      {showTypePicker ? (
+        <GlassSegmentedPicker value={type} options={TYPE_OPTIONS} onSelect={setType} />
+      ) : (
+        <span style={{ fontSize: 20, fontWeight: 600 }}>{type === 'INCOME' ? 'Income' : 'Expense'}</span>
+      )}
+      <div style={{ flex: 1, minWidth: 10 }} />
+      {editing ? (
+        <DimeGlassCircleButton
+          icon="ic_sf_trash_fill"
+          label="Delete transaction"
+          containerColor="color-mix(in srgb, var(--alert-red) 20%, transparent)"
+          iconColor="var(--alert-red)"
+          onClick={() => setDialog('delete')}
+        />
+      ) : (
+        // Keeps the Expense/Income pill in the middle.
+        <div style={{ width: 44, flexShrink: 0 }} />
+      )}
+    </div>
+  );
+
+  const amountAndNote = (
+    <div
+      style={{ flex: 1, width: '100%', minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}
+      onTouchStart={(e) => { dragStart.current = [e.touches[0].clientX, e.touches[0].clientY]; }}
+      onTouchEnd={(e) => {
+        const from = dragStart.current;
+        dragStart.current = null;
+        if (!from || !settings.incomeTracking || typeLocked) return;
+        const dx = e.changedTouches[0].clientX - from[0];
+        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(e.changedTouches[0].clientY - from[1])) setType(dx > 0 ? 'INCOME' : 'EXPENSE');
+      }}
+    >
+      {/* Centred while it fits; on a short screen it scrolls instead of being cut. */}
+      <div style={{ flex: 1 }} />
+      {/* The amount takes only the room left beside the Delete button, shrinking to fit, so a long sum never pushes the
+          button off the screen. */}
+      <div className="row" style={{ width: '100%', padding: '0 12px', justifyContent: 'center' }}>
+        <div style={{ width: 56, flexShrink: 0 }} />
+        <DimeDualAmountText
+          prefix={type === 'INCOME' && hasInput ? `+${currency.symbol}` : currency.symbol}
+          digits={digits}
+          fontSize={amountSize}
+          fontWeight={700}
+          maxLines={hasOperator ? 2 : 1}
+          digitColor={hasInput ? 'var(--primary-text)' : 'color-mix(in srgb, var(--primary-text) 30%, transparent)'}
+          style={{ lineHeight: 1.2, textAlign: 'center', minWidth: 0 }}
+        />
+        {!shifting && expression ? (
+          <DimeGlassCircleButton icon="ic_sf_delete_left_fill" label="Delete last digit" repeatOnHold style={{ marginLeft: 12 }} onClick={backspace} />
+        ) : (
+          // As wide as the button, so the amount stays in the middle.
+          <div style={{ width: 56, flexShrink: 0 }} />
+        )}
+      </div>
+      {hasOperator && amount > 0 && (
+        <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>= {formatCurrency(amount, currency)}</span>
+      )}
+      <div style={{ position: 'relative', width: '70%', height: 46, padding: '0 14px', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        {!note && (
+          <span className="row" aria-hidden style={{ position: 'absolute', gap: 8, pointerEvents: 'none', fontSize: 17, fontWeight: 500 }}>
+            <DimeIcon name="ic_sf_pencil" size={16} />
+            <span style={{ opacity: 0.75 }}>Add a note</span>
+          </span>
+        )}
+        <input
+          className="dime-bare-input"
+          style={{ width: '100%', height: 44, fontSize: 17, fontWeight: 500, textAlign: 'center' }}
+          aria-label="Note"
+          maxLength={80}
+          enterKeyHint="done"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+        />
+      </div>
+      <div className="row" style={{ gap: 12, flexShrink: 0 }}>
+        {settings.showCalculator && (
+          <DimeGlassCircleButton
+            icon="ic_sf_calculator"
+            label="Toggle calculator operators"
+            iconSize={18}
+            containerColor={operators ? 'var(--dark-bg)' : undefined}
+            iconColor={operators ? 'var(--light-icon)' : 'var(--primary-text)'}
+            onClick={() => setOperators((v) => !v)}
+          />
+        )}
+        <div>
+          <DimeGlassCircleButton
+            icon="ic_sf_repeat"
+            label="Repeat cycle"
+            iconSize={18}
+            containerColor={repeating ? 'var(--dark-bg)' : undefined}
+            iconColor={repeating ? 'var(--light-icon)' : 'var(--primary-text)'}
+            onClick={() => setMenu('repeat')}
+          />
+          {menu === 'repeat' && (
+            <GlassPopoverMenu align="start" onDismiss={() => setMenu(null)}>
+              {REPEAT_CYCLES.map((c) => (
+                <GlassPopoverRow key={c} title={REPEAT_LABEL[c]} selected={c === repeat} onClick={() => { setRepeat(c); setMenu(null); }} />
+              ))}
+            </GlassPopoverMenu>
           )}
-          <div className="row" style={{ gap: 8 }}>
-            {editing && (
-              <DimeGlassCircleButton
-                icon="ic_sf_trash_fill"
-                label="Delete transaction"
-                containerColor="color-mix(in srgb, var(--alert-red) 20%, transparent)"
-                iconColor="var(--alert-red)"
-                onClick={() => setDialog('delete')}
-              />
-            )}
-            <div>
-              <DimeGlassCircleButton
-                icon="ic_sf_repeat"
-                label="Repeat cycle"
-                containerColor={repeating ? 'color-mix(in srgb, var(--income-green) 20%, transparent)' : undefined}
-                iconColor={repeating ? 'var(--income-green)' : undefined}
-                onClick={() => setMenu('repeat')}
-              />
-              {menu === 'repeat' && (
-                <GlassPopoverMenu align="end" onDismiss={() => setMenu(null)}>
-                  {REPEAT_CYCLES.map((c) => (
-                    <GlassPopoverRow key={c} title={REPEAT_LABEL[c]} selected={c === repeat} onClick={() => { setRepeat(c); setMenu(null); }} />
+        </div>
+      </div>
+      <div style={{ flex: 1 }} />
+    </div>
+  );
+
+  const details = suggestions.length > 0 ? (
+    <div className="hscroll" style={{ width: '100%', flexShrink: 0 }}>
+      {suggestions.map((s) => {
+        const color = categories.find((c) => c.id === s.categoryId)?.colorHex ?? CATEGORY_COLORS[0];
+        return (
+          <button
+            key={s.id}
+            type="button"
+            className="dime-glass row pressable"
+            style={{ borderRadius: 999, padding: '12px 16px', gap: 6, flexShrink: 0, fontSize: 17, fontWeight: 500 }}
+            onClick={() => {
+              setNote(s.note);
+              if (amount <= 0) {
+                write(amountInputText(s.amount));
+                setCents(toCents(s.amount));
+              }
+              if (choices.some((c) => c.id === s.categoryId)) setPickedCategory(s.categoryId);
+            }}
+          >
+            {s.note}
+            <span style={{ borderRadius: 4, padding: '2px 6px', fontSize: 13, color: readableOn(color, pageBg), background: argbToCss(color, 0.23) }}>
+              {formatCurrency(s.amount, currency)}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  ) : (
+    <>
+      <div className="row" style={{ gap: 8, maxWidth: '100%', flexShrink: 0 }}>
+        <button type="button" style={{ ...metaStyle, whiteSpace: 'nowrap', borderRadius: 12 }} onClick={() => setDialog('date')}>{sheetDate(date, today)}</button>
+        {dot}
+        <button
+          type="button"
+          className="ellipsis"
+          disabled={categoryLocked}
+          style={{ ...metaStyle, maxWidth: 160, borderRadius: 12, ...(category ? { color: readableOn(category.colorHex, pageBg) } : {}) }}
+          onClick={() => setDialog('category')}
+        >
+          {category ? `${category.emoji} ${category.name}` : 'Category'}
+        </button>
+        {/* Shown whenever there are accounts, so an entry whose account was deleted can be moved to another. */}
+        {accounts.length > 0 && (
+          <>
+            {dot}
+            <div style={{ minWidth: 0, display: 'flex' }}>
+              <button type="button" className="ellipsis" style={{ ...metaStyle, borderRadius: 12 }} onClick={() => setMenu('account')}>
+                {account ? `${account.type.emoji} ${account.name}` : NO_ACCOUNT}
+              </button>
+              {menu === 'account' && (
+                <GlassPopoverMenu align="end" above onDismiss={() => setMenu(null)}>
+                  {accounts.map((a) => (
+                    <GlassPopoverRow
+                      key={a.id}
+                      title={`${a.type.emoji} ${a.name}`}
+                      detail={formatCurrency(a.balance, currency)}
+                      selected={a.id === accountId}
+                      onClick={() => { setAccountId(a.id); setMenu(null); }}
+                    />
                   ))}
+                  {/* Logged in the totals, but no account's balance changes: money already counted elsewhere. */}
+                  <GlassPopoverRow title={NO_ACCOUNT} subtitle="Balances unchanged" selected={accountId == null} onClick={() => { setAccountId(null); setMenu(null); }} />
                 </GlassPopoverMenu>
               )}
             </div>
-          </div>
+          </>
+        )}
+      </div>
+      {overdrawn && (
+        <div style={{ padding: '0 24px', fontSize: 14, fontWeight: 500, color: 'var(--alert-red)', textAlign: 'center', flexShrink: 0 }}>
+          This brings {account!.name} below {formatCurrency(0, currency)}.
         </div>
-
-        <div
-          style={{ flex: 1, width: '100%', minHeight: 0, marginTop: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}
-          onTouchStart={(e) => { dragStart.current = [e.touches[0].clientX, e.touches[0].clientY]; }}
-          onTouchEnd={(e) => {
-            const from = dragStart.current;
-            dragStart.current = null;
-            if (!from || !settings.incomeTracking) return;
-            const dx = e.changedTouches[0].clientX - from[0];
-            if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(e.changedTouches[0].clientY - from[1])) setType(dx > 0 ? 'INCOME' : 'EXPENSE');
-          }}
-        >
-          <div className="row" style={{ justifyContent: 'center', gap: 12, maxWidth: '100%' }}>
-            {settings.showCalculator && (
-              <DimeGlassCircleButton
-                icon="ic_sf_calculator"
-                label="Toggle calculator operators"
-                iconSize={18}
-                containerColor={operators ? 'var(--dark-bg)' : undefined}
-                iconColor={operators ? 'var(--light-icon)' : 'var(--subtitle-text)'}
-                onClick={() => setOperators((v) => !v)}
-              />
-            )}
-            <DimeDualAmountText
-              prefix={type === 'INCOME' && hasInput ? `+${currency.symbol}` : currency.symbol}
-              digits={digits}
-              fontSize={amountSize}
-              fontWeight={700}
-              digitColor={hasInput ? 'var(--primary-text)' : 'color-mix(in srgb, var(--primary-text) 30%, transparent)'}
-              style={{ lineHeight: 1.2 }}
-            />
-            {!shifting && expression && <DimeGlassCircleButton icon="ic_sf_delete_left_fill" label="Delete last digit" onClick={backspace} />}
-          </div>
-          {hasOperator && amount > 0 && (
-            <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>= {formatCurrency(amount, currency)}</span>
-          )}
-          <input
-            className="dime-bare-input"
-            style={{ width: '70%', height: 44, fontSize: 17, fontWeight: 500, textAlign: 'center' }}
-            placeholder="Note"
-            aria-label="Note"
-            maxLength={80}
-            enterKeyHint="done"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-          />
+      )}
+      {series && (
+        <div className="row" style={{ gap: 8, fontSize: 15, flexShrink: 0 }}>
+          <span style={{ fontWeight: 500, color: 'var(--subtitle-text)' }}>{REPEAT_LABEL[series.repeatCycle]}</span>
+          <button type="button" style={{ padding: '12px 6px', borderRadius: 14, fontWeight: 600, color: 'var(--alert-red)' }} onClick={() => setDialog('stop')}>Stop Repeating</button>
         </div>
+      )}
+    </>
+  );
 
-        <div style={{ height: 4 }} />
-        {suggestions.length > 0 ? (
-          <div className="hscroll" style={{ width: '100%', flexShrink: 0 }}>
-            {suggestions.map((s) => {
-              const color = categories.find((c) => c.id === s.categoryId)?.colorHex ?? CATEGORY_COLORS[0];
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  className="dime-glass row pressable"
-                  style={{ borderRadius: 999, padding: '12px 16px', gap: 6, flexShrink: 0, fontSize: 17, fontWeight: 500 }}
-                  onClick={() => {
-                    setNote(s.note);
-                    if (amount <= 0) write(amountInputText(s.amount));
-                    if (choices.some((c) => c.id === s.categoryId)) setPickedCategory(s.categoryId);
-                  }}
-                >
-                  {s.note}
-                  <span style={{ borderRadius: 8, padding: '2px 6px', fontSize: 13, color: argbToCss(color), background: argbToCss(color, 0.23) }}>
-                    {formatCurrency(s.amount, currency)}
-                  </span>
-                </button>
-              );
-            })}
+  const operatorRow = settings.showCalculator && operators;
+  const numberPad = (keysHeight?: number) => (
+    <DimeNumberPad
+      centsShiftMode={centsShift}
+      showOperatorRow={operatorRow}
+      allowDecimal={currency.defaultDecimals > 0}
+      submitEnabled={canSubmit && !done.current}
+      hapticsEnabled={settings.hapticsEnabled}
+      keysHeight={keysHeight}
+      onDigit={typeDigit}
+      onOperator={typeOperator}
+      onEquals={collapse}
+      onBackspace={backspace}
+      onSubmit={submit}
+    />
+  );
+
+  return createPortal(
+    <div
+      className={`dime-sheet-scrim${closing ? ' closing' : ''}`}
+      style={{ padding: 0 }}
+      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget) close(); }}
+    >
+      <div ref={card} className={`dime-full-sheet${closing ? ' closing' : ''}`} role="dialog" aria-modal="true" aria-label={editing ? 'Edit transaction' : 'Add transaction'}>
+        {topBar}
+        <div style={{ height: 8, flexShrink: 0 }} />
+        {onItsSide ? (
+          <div style={{ flex: 1, minHeight: 0, width: '100%', display: 'flex', gap: 20 }}>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+              {amountAndNote}
+              <div style={{ height: 4, flexShrink: 0 }} />
+              {details}
+            </div>
+            <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'flex-end' }}>
+              {numberPad(Math.max(140, size.h - 10 - 44 - 8 - 32 - (operatorRow ? 54 : 0) - 20))}
+            </div>
           </div>
         ) : (
           <>
-            <div className="row" style={{ gap: 8, maxWidth: '100%', flexShrink: 0 }}>
-              <button type="button" style={{ ...metaStyle, whiteSpace: 'nowrap' }} onClick={() => setDialog('date')}>{formatDayHeading(date, today)}</button>
-              {dot}
-              <button
-                type="button"
-                className="ellipsis"
-                style={{ ...metaStyle, ...(category ? { color: argbToCss(category.colorHex) } : {}) }}
-                onClick={() => setDialog('category')}
-              >
-                {category ? `${category.emoji} ${category.name}` : 'Category'}
-              </button>
-              {accounts.length > 0 && (
-                <>
-                  {dot}
-                  <div style={{ minWidth: 0, display: 'flex' }}>
-                    <button type="button" className="ellipsis" style={metaStyle} disabled={accounts.length <= 1 && !!account} onClick={() => setMenu('account')}>
-                      {account ? `${account.type.emoji} ${account.name}` : 'Choose account'}
-                    </button>
-                    {menu === 'account' && (
-                      <GlassPopoverMenu align="end" above onDismiss={() => setMenu(null)}>
-                        {accounts.map((a) => (
-                          <GlassPopoverRow key={a.id} title={`${a.type.emoji} ${a.name}`} selected={a.id === accountId} onClick={() => { setAccountId(a.id); setMenu(null); }} />
-                        ))}
-                      </GlassPopoverMenu>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-            {series && (
-              <div className="row" style={{ gap: 8, fontSize: 15, flexShrink: 0 }}>
-                <span style={{ fontWeight: 500, color: 'var(--subtitle-text)' }}>{REPEAT_LABEL[series.repeatCycle]}</span>
-                <button type="button" style={{ padding: '12px 6px', fontWeight: 600, color: 'var(--alert-red)' }} onClick={() => setDialog('stop')}>Stop Repeating</button>
-              </div>
-            )}
+            {amountAndNote}
+            <div style={{ height: 4, flexShrink: 0 }} />
+            {details}
+            <div style={{ height: 12, flexShrink: 0 }} />
+            {numberPad()}
           </>
         )}
-
-        <div style={{ height: 12, flexShrink: 0 }} />
-        <DimeNumberPad
-          centsShiftMode={centsShift}
-          showOperatorRow={settings.showCalculator && operators}
-          allowDecimal={currency.defaultDecimals > 0}
-          submitEnabled={canSubmit}
-          hapticsEnabled={settings.hapticsEnabled}
-          onDigit={typeDigit}
-          onOperator={typeOperator}
-          onEquals={collapse}
-          onBackspace={backspace}
-          onSubmit={submit}
-        />
       </div>
 
+      {askDebt && (
+        <DimeAlertDialog
+          title="Record as Debt?"
+          onDismiss={() => { setAskDebt(null); done.current = false; }}
+          dismissLabel="No"
+          onDismissButton={() => { const { entry } = askDebt; setAskDebt(null); saveTransaction(entry); close(); }}
+          confirmLabel="Record as Debt"
+          onConfirm={() => { const { entry, held } = askDebt; setAskDebt(null); saveTransactionAsDebt(entry, held); close(); }}
+        >
+          {`${askDebt.held.name} is a managed account. Record this expense of ${formatCurrency(askDebt.entry.amount, currency)} as an amount owed to ${askDebt.held.name}? It will be added to Debts.`}
+          {askDebt.entry.repeatCycle !== 'NONE' ? ' Only this first transaction is recorded as a debt.' : ''}
+        </DimeAlertDialog>
+      )}
       {dialog === 'stop' && series && (
         <DeleteDialog
           title="Stop Repeating?"
-          message="It won't be logged again. What's already logged stays."
+          message="Future occurrences will not be recorded. Existing transactions are kept."
           confirmLabel="Stop Repeating"
           onDismiss={() => setDialog(null)}
           onDelete={() => { setDialog(null); setRepeat('NONE'); stopRepeating(series.id); }}
@@ -345,14 +505,21 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
       {dialog === 'delete' && editing && (
         <DeleteDialog
           title={editing.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
-          message="You can undo this right after deleting."
+          message={
+            editing.debtPart === 'ORIGIN'
+              ? 'The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting.'
+              : editing.debtPart
+                ? 'This payment will be removed from the debt, along with its matching transaction if there is one. You can undo this right after deleting.'
+                : 'You can undo this right after deleting.'
+          }
           onDismiss={() => setDialog(null)}
           onDelete={() => {
             if (done.current) return;
             done.current = true;
-            const removed = deleteTransaction(editing.id);
-            onClose();
-            if (removed) showToast('Transaction deleted', () => restoreTransaction(removed));
+            setDialog(null);
+            const undo = deleteTransaction(editing.id);
+            close();
+            if (undo) showToast('Transaction deleted', undo);
           }}
         />
       )}

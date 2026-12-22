@@ -4,23 +4,26 @@ import { triggerHaptic } from './analytics';
 import { BaryaProvider, useBarya } from './store';
 import { LogScreen } from './screens/LogScreen';
 import { InsightsScreen } from './screens/InsightsScreen';
-import { PlanScreen } from './screens/PlanScreen';
+import { PlanScreen, PlanTarget } from './screens/PlanScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { AddTransactionSheet } from './components/AddTransactionSheet';
 import { clearPinFailures, PasscodeLock } from './components/PasscodeLock';
 import { InstallScreen, shouldAskToInstall } from './components/InstallGuide';
 import { Tab, TabBar } from './components/TabBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { checkReminders } from './reminders';
 
 const PICKER_GRACE_MS = 3 * 60_000;
 
 const BaryaAppInner: React.FC = () => {
-  const { ready, settings, hasCompletedWelcome, toast, clearToast, transactionsById } = useBarya();
+  const app = useBarya();
+  const { ready, settings, hasCompletedWelcome, toast, clearToast, transactionsById } = app;
   const [tab, setTab] = useState<Tab>('LOG');
   const [sheet, setSheet] = useState<{ editingId: number | null; type: TransactionType } | null>(null);
   const [askInstall, setAskInstall] = useState(shouldAskToInstall);
   // A fresh launch always asks for the PIN.
   const [locked, setLocked] = useState(true);
+  const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null);
   const hiddenAt = useRef(0);
   const pickingUntil = useRef(0);
 
@@ -50,12 +53,69 @@ const BaryaAppInner: React.FC = () => {
 
   useEffect(() => { window.scrollTo(0, 0); }, [tab]);
 
+  // Development only: ?seed fills the app with sample entries, accounts, budgets, debts and goals.
+  useEffect(() => {
+    if (!import.meta.env.DEV || !ready || !new URLSearchParams(location.search).has('seed')) return;
+    history.replaceState(null, '', location.pathname);
+    app.loadSampleData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
+  // A tapped notification says where to go: ?open=budgets, log, debts, settings or new-budget.
+  useEffect(() => {
+    const go = (where: string | null) => {
+      if (!where) return;
+      if (where === 'log') setTab('LOG');
+      else if (where === 'settings') setTab('SETTINGS');
+      else if (where === 'budgets' || where === 'debts' || where === 'new-budget') {
+        setTab('PLAN');
+        setPlanTarget(where);
+      }
+    };
+    const params = new URLSearchParams(location.search);
+    if (params.has('open')) {
+      go(params.get('open'));
+      history.replaceState(null, '', location.pathname);
+    }
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === 'barya-open' && typeof e.data.url === 'string') go(new URL(e.data.url, location.href).searchParams.get('open'));
+    };
+    navigator.serviceWorker?.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker?.removeEventListener('message', onMessage);
+  }, []);
+
+  // Reminders that came due while Barya was away, then every minute while it's open.
+  const reminderData = useRef(app);
+  reminderData.current = app;
+  useEffect(() => {
+    if (!ready || !hasCompletedWelcome) return;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      const a = reminderData.current;
+      checkReminders({ settings: a.settings, budgets: a.budgets, transactions: a.transactions, categoriesById: a.categoriesById, debts: a.debts, lastBackupAt: a.lastBackupAt });
+    };
+    check();
+    const timer = window.setInterval(check, 60_000);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [ready, hasCompletedWelcome, app.budgets, app.transactions, app.debts]);
+
   if (!ready) return <div style={{ minHeight: '100dvh', background: 'var(--primary-bg)' }} />;
 
   if (askInstall) return <InstallScreen hasEntries={hasCompletedWelcome} onSkip={() => setAskInstall(false)} />;
 
   if (settings.passcode && locked) {
-    return <PasscodeLock storedHash={settings.passcode} hapticsEnabled={settings.hapticsEnabled} onUnlocked={() => setLocked(false)} />;
+    return (
+      <PasscodeLock
+        storedHash={settings.passcode}
+        biometricCredential={settings.biometricUnlock ? settings.biometricCredential : ''}
+        hapticsEnabled={settings.hapticsEnabled}
+        onUnlocked={() => setLocked(false)}
+      />
+    );
   }
 
   const openNew = () => {
@@ -70,7 +130,7 @@ const BaryaAppInner: React.FC = () => {
       <main key={tab} className="dime-page">
         {tab === 'LOG' && <LogScreen onAdd={openNew} onEdit={openEdit} />}
         {tab === 'INSIGHTS' && <InsightsScreen onEdit={openEdit} />}
-        {tab === 'PLAN' && <PlanScreen />}
+        {tab === 'PLAN' && <PlanScreen target={locked ? null : planTarget} onTargetHandled={() => setPlanTarget(null)} />}
         {tab === 'SETTINGS' && <SettingsScreen onPickFile={() => { pickingUntil.current = Date.now() + PICKER_GRACE_MS; }} />}
       </main>
 

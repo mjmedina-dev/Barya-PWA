@@ -47,42 +47,43 @@
   font-display: swap;
 }
 
-/* Exact 1:1 Dime semantic color tokens from Theme.kt */
+/* The four themes, 1:1 with Theme.kt (and the glass, sheet and menu blends Glass.kt, Sheet.kt and GlassPopoverMenu.kt make of them). */
 :root,
 [data-theme='light'] {
   --is-dark: 0;
-  --primary-bg: #ffffff;
-  --secondary-bg: #f6f6f6;
-  --tertiary-bg: #ebebed;
-  --budget-bg: #fbfbfb;
-  --settings-bg: #f4f4f5;
-  --outline: #ecf0f4;
+  --primary-bg: #e6e7ec;
+  --secondary-bg: #d9dae0;
+  --tertiary-bg: #dedfe5;
+  --budget-bg: #ffffff;
+  --settings-bg: #ffffff;
+  --outline: #d3d5dc;
   --primary-text: #010101;
-  --subtitle-text: #a6a6a6;
-  --lighter-text: #c7c7cc;
+  --subtitle-text: #606068;
+  --lighter-text: #74747c;
   --dark-bg: #3c3c3c;
   --light-icon: #ffffff;
   --dark-icon: #3d3d3d;
-  --grey-icon: #dadada;
-  --income-green: #00a86f;
-  --alert-red: #fe473a;
-  --budget-red: #f17879;
+  --grey-icon: #8a8a93;
+  --income-green: #007a50;
+  --alert-red: #c9281c;
+  --budget-red: #c43a3c;
   --yellow: #fdcc41;
   --switch-green: #34c759;
   --switch-off: #c2c2c4;
-  --settings-divider: rgba(60, 60, 67, 0.29);
+  --settings-divider: rgba(1, 1, 1, 0.1);
 
-  /* Exact Glass & Sheet composites from Glass.kt & Sheet.kt */
   --glass-tint: rgba(1, 1, 1, 0.1);
   --glass-border: rgba(1, 1, 1, 0.2);
   --form-surface: rgba(1, 1, 1, 0.06);
   --form-divider: rgba(1, 1, 1, 0.1);
   --track-fill: rgba(1, 1, 1, 0.12);
   --seg-active: rgba(1, 1, 1, 0.18);
-  --sheet-bg: #ededed; /* 7% #010101 compositeOver #FFFFFF = ~#EEEEEE / #EDEDED */
-  --popover-bg: rgba(255, 255, 255, 0.72);
+  --sheet-bg: #ededed;
+  --popover-bg: rgba(255, 255, 255, 0.94);
+  --popover-solid: #fefefe;
   --popover-border: rgba(1, 1, 1, 0.1);
   --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  --theme-color: #e6e7ec;
 }
 
 [data-theme='dark'] {
@@ -94,19 +95,19 @@
   --settings-bg: #1c1c1e;
   --outline: #38383a;
   --primary-text: #ffffff;
-  --subtitle-text: #8e8e93;
+  --subtitle-text: #9c9ca2;
   --lighter-text: #8e8e93;
   --dark-bg: #ffffff;
   --light-icon: #1c1c1e;
   --dark-icon: #fbfbfb;
-  --grey-icon: rgba(218, 218, 218, 0.55);
+  --grey-icon: rgba(218, 218, 218, 0.549);
   --income-green: #0fffa9;
-  --alert-red: #fe473a;
+  --alert-red: #ff6b60;
   --budget-red: #f17879;
   --yellow: #fdcc41;
   --switch-green: #30d158;
   --switch-off: #5a5a5e;
-  --settings-divider: rgba(84, 84, 88, 0.6);
+  --settings-divider: rgba(255, 255, 255, 0.1);
 
   --glass-tint: rgba(255, 255, 255, 0.1);
   --glass-border: rgba(255, 255, 255, 0.2);
@@ -114,10 +115,12 @@
   --form-divider: rgba(255, 255, 255, 0.1);
   --track-fill: rgba(255, 255, 255, 0.12);
   --seg-active: rgba(255, 255, 255, 0.18);
-  --sheet-bg: #121212; /* 7% #FFFFFF compositeOver #000000 */
-  --popover-bg: rgba(20, 20, 22, 0.72);
+  --sheet-bg: #121212;
+  --popover-bg: rgba(28, 28, 30, 0.82);
+  --popover-solid: #171719;
   --popover-border: rgba(255, 255, 255, 0.1);
-  --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+  --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.3);
+  --theme-color: #000000;
 }
 
 [data-theme='pink'] {
@@ -129,19 +132,19 @@
   --settings-bg: #ffece6;
   --outline: #f7d3d0;
   --primary-text: #3a1424;
-  --subtitle-text: #9a5a72;
-  --lighter-text: #d7a9b9;
-  --dark-bg: #d4497d;
+  --subtitle-text: #884a62;
+  --lighter-text: #a0687f;
+  --dark-bg: #c83b70;
   --light-icon: #ffffff;
   --dark-icon: #5a2338;
-  --grey-icon: #f2c9d3;
-  --income-green: #00a86f;
-  --alert-red: #e5383b;
-  --budget-red: #c7254e;
+  --grey-icon: #c07a92;
+  --income-green: #007a50;
+  --alert-red: #c0222a;
+  --budget-red: #b81f47;
   --yellow: #fdcc41;
   --switch-green: #34c759;
   --switch-off: #c2c2c4;
-  --settings-divider: rgba(58, 20, 36, 0.18);
+  --settings-divider: rgba(58, 20, 36, 0.1);
 
   --glass-tint: rgba(58, 20, 36, 0.1);
   --glass-border: rgba(58, 20, 36, 0.2);
@@ -149,10 +152,49 @@
   --form-divider: rgba(58, 20, 36, 0.1);
   --track-fill: rgba(58, 20, 36, 0.12);
   --seg-active: rgba(58, 20, 36, 0.18);
-  --sheet-bg: #eedfda; /* 7% #3A1424 compositeOver #FCF5EE */
-  --popover-bg: rgba(252, 245, 238, 0.76);
+  --sheet-bg: #f1eae7;
+  --popover-bg: rgba(255, 250, 246, 0.94);
+  --popover-solid: #fffaf6;
   --popover-border: rgba(58, 20, 36, 0.1);
-  --popover-shadow: 0 6px 16px rgba(58, 20, 36, 0.12);
+  --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  --theme-color: #fcf5ee;
+}
+
+[data-theme='coastal'] {
+  --is-dark: 0;
+  --primary-bg: #eae0cf;
+  --secondary-bg: #d5e1e6;
+  --tertiary-bg: #94b4c1;
+  --budget-bg: #f7f2e8;
+  --settings-bg: #f3ecdf;
+  --outline: #d3c7b1;
+  --primary-text: #213448;
+  --subtitle-text: #4a5d6e;
+  --lighter-text: #55687a;
+  --dark-bg: #213448;
+  --light-icon: #ffffff;
+  --dark-icon: #2b4058;
+  --grey-icon: #6f8494;
+  --income-green: #006b46;
+  --alert-red: #a82a22;
+  --budget-red: #9e2f3a;
+  --yellow: #fdcc41;
+  --switch-green: #34c759;
+  --switch-off: #c2c2c4;
+  --settings-divider: rgba(33, 52, 72, 0.1);
+
+  --glass-tint: rgba(33, 52, 72, 0.1);
+  --glass-border: rgba(33, 52, 72, 0.2);
+  --form-surface: rgba(33, 52, 72, 0.06);
+  --form-divider: rgba(33, 52, 72, 0.1);
+  --track-fill: rgba(33, 52, 72, 0.12);
+  --seg-active: rgba(33, 52, 72, 0.18);
+  --sheet-bg: #e8e5dd;
+  --popover-bg: rgba(247, 242, 232, 0.94);
+  --popover-solid: #f6f1e6;
+  --popover-border: rgba(33, 52, 72, 0.1);
+  --popover-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+  --theme-color: #eae0cf;
 }
 
 /* Settings Icon Badge Palette (Theme.kt) */
@@ -305,15 +347,38 @@ button {
 
 /* GlassSegmentedPicker (44dp total height, 4dp inner padding, 36dp items) */
 .dime-seg {
+  position: relative;
   display: inline-flex;
   align-items: center;
   background: var(--glass-tint);
   border: 0.5px solid var(--glass-border);
   border-radius: 999px;
   padding: 4px;
+  max-width: 100%;
+}
+.dime-seg.fill {
+  display: flex;
+  width: 100%;
+}
+.dime-seg.fill .dime-seg-item {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* The highlight slides between segments with a spring (damping 0.78, stiffness 420). */
+.dime-seg-highlight {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--seg-active);
+  pointer-events: none;
+  transition: transform 0.42s cubic-bezier(0.3, 1.25, 0.55, 1), width 0.42s cubic-bezier(0.3, 1.25, 0.55, 1);
 }
 
 .dime-seg-item {
+  position: relative;
   height: 36px;
   padding: 0 16px;
   border-radius: 999px;
@@ -324,10 +389,12 @@ button {
   align-items: center;
   justify-content: center;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 0.25s ease;
 }
 
 .dime-seg-item.active {
-  background: var(--seg-active);
   color: var(--primary-text);
 }
 
@@ -792,7 +859,7 @@ button {
   top: calc(10px + env(safe-area-inset-top, 0px));
   bottom: 0;
   width: 100%;
-  max-width: 480px;
+  max-width: 760px;
   background: var(--primary-bg);
   border-radius: 38px 38px 0 0;
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
@@ -951,4 +1018,62 @@ input:focus-visible {
 }
 .pin-field:placeholder-shown {
   -webkit-text-security: none;
+}
+
+.pressable-row {
+  transition: background-color 0.15s ease;
+}
+.pressable-row:active {
+  background-color: color-mix(in srgb, var(--primary-text) 6%, transparent);
+}
+
+.welcome-step {
+  animation: welcomeStepIn 0.3s linear both;
+}
+@keyframes welcomeStepIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-step, .welcome-feature { animation: none; }
+}
+
+/* A sheet slides down before it's removed. */
+.dime-full-sheet.closing {
+  animation: sheetSlideDown 0.22s cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+.dime-sheet-scrim.closing {
+  animation: scrimOut 0.22s ease forwards;
+}
+@keyframes sheetSlideDown {
+  to { transform: translateY(100%); }
+}
+@keyframes scrimOut {
+  to { background: rgba(0, 0, 0, 0); }
+}
+
+/* The reminder's time: large digits, the phone's own wheel or clock when tapped. */
+.dime-time-input {
+  width: 100%;
+  min-height: 64px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--glass-tint);
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 34px;
+  font-weight: 600;
+  text-align: center;
+  -webkit-appearance: none;
+  appearance: none;
+  color-scheme: inherit;
+}
+.dime-time-input::-webkit-date-and-time-value { text-align: center; }
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }

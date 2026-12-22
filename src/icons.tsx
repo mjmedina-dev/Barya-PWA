@@ -561,6 +561,31 @@ export const ICONS = {
       }
     ]
   },
+  "ic_sf_eye": {
+    "viewBox": "0 0 22 17",
+    "paths": [
+      {
+        "d": "M1.2,8.5C3.6,4.3 7,2.2 11,2.2C15,2.2 18.4,4.3 20.8,8.5C18.4,12.7 15,14.8 11,14.8C7,14.8 3.6,12.7 1.2,8.5Z",
+        "fill": "none",
+        "stroke": "currentColor",
+        "strokeWidth": 1.7,
+        "strokeLinecap": "round",
+        "strokeLinejoin": "round"
+      },
+      {
+        "d": "M11,5.3A3.2,3.2 0,1 1,11 11.7A3.2,3.2 0,1 1,11 5.3Z",
+        "fill": "currentColor"
+      }
+    ]
+  },
+  "ic_wallet": {
+    "viewBox": "0 0 24 24",
+    "paths": [
+      { "d": "M5.2,3H16.5A2.5,2.5 0,0 1,19 5.5V6.2H4.2A1.6,1.6 0,0 1,5.2 3Z", "fill": "currentColor" },
+      { "d": "M5,7.6H19A3,3 0,0 1,22 10.6V11.8H16.8A2.6,2.6 0,0 0,16.8 17H22V18A3,3 0,0 1,19 21H5A3,3 0,0 1,2 18V10.6A3,3 0,0 1,5 7.6Z", "fill": "currentColor", "fillRule": "evenodd" },
+      { "d": "M16.8,13.1H22V15.7H16.8A1.3,1.3 0,0 1,16.8 13.1Z", "fill": "currentColor", "fillRule": "evenodd" }
+    ]
+  },
   "ic_sf_eye_slash": {
     "viewBox": "0 0 22 17",
     "paths": [

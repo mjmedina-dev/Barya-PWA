@@ -4,7 +4,7 @@ import { useBarya } from '../store';
 import { argbToCss, CategoryBreakdownItem, Transaction, TransactionType } from '../types';
 import {
   calculateCategoryBreakdown, epochDayToYmd, forecastSpending, formatCurrency, formatFullDate, formatPeriodStepperTitle, formatShortDate,
-  isLoanEntry, MONTHS_LONG, MONTHS_SHORT, nextCharge, periodRange, splitCurrency, ymdToEpochDay
+  isOwnEntry, MONTHS_LONG, MONTHS_SHORT, nextCharge, periodRange, splitCurrency, ymdToEpochDay
 } from '../analytics';
 import { REPEAT_SHORT } from '../labels';
 import { InsightsCard } from '../components/Cards';
@@ -126,7 +126,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   const isCurrent = today >= start && today <= end;
   const [prevStart, prevEnd] = custom ? [start - length, start - 1] : frameRange(offset - 1);
 
-  const past = useMemo(() => transactions.filter((t) => t.dateEpochDay <= today && !isLoanEntry(t, categoriesById)), [transactions, today, categoriesById]);
+  const past = useMemo(() => transactions.filter((t) => t.dateEpochDay <= today && isOwnEntry(t, categoriesById)), [transactions, today, categoriesById]);
   const firstDay = useMemo(() => past.reduce((m, t) => Math.min(m, t.dateEpochDay), Infinity), [past]);
   const current = useMemo(() => inRange(past, start, end), [past, start, end]);
   const expenses = useMemo(() => current.filter((t) => t.type === 'EXPENSE'), [current]);
@@ -136,10 +136,10 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   const recurring = useMemo(
     () =>
       transactions
-        .filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null && t.type === 'EXPENSE')
+        .filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null && t.type === 'EXPENSE' && isOwnEntry(t, categoriesById))
         .map((tx) => ({ tx, next: nextCharge(tx, today) }))
         .sort((a, b) => a.next - b.next || b.tx.amount - a.tx.amount),
-    [transactions, today]
+    [transactions, today, categoriesById]
   );
   const perMonth = recurring.reduce((s, r) => s + monthly(r.tx), 0);
 
@@ -154,7 +154,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
       : last - trackedFrom + 1;
   const average = spent / Math.max(1, units);
   const forecast = isCurrent && !custom
-    ? forecastSpending(expenses, transactions.filter((t) => !isLoanEntry(t, categoriesById)), trackedFrom, today, end)
+    ? forecastSpending(expenses, transactions.filter((t) => isOwnEntry(t, categoriesById)), trackedFrom, today, end)
     : null;
   const compared = forecast ?? (today >= end && spent > 0.005 ? spent : null);
   const change = compared != null && prevSpent > 0.005 ? Math.round(((compared - prevSpent) / prevSpent) * 100) : 0;

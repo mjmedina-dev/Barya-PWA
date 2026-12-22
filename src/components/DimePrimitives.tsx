@@ -15,26 +15,33 @@ export const DimeGlassCircleButton: React.FC<{
   containerColor?: string;
   iconColor?: string;
   disabled?: boolean;
+  /** Held down, it acts again and again, faster and faster, like a keyboard's Delete. */
+  repeatOnHold?: boolean;
   style?: React.CSSProperties;
-}> = ({ icon, label, onClick, size = 44, iconSize = 20, containerColor, iconColor, disabled, style }) => (
-  <button
-    type="button"
-    className="dime-glass-circle"
-    aria-label={label}
-    disabled={disabled}
-    onClick={onClick}
-    style={{
-      width: size,
-      height: size,
-      ...(containerColor ? { background: containerColor } : {}),
-      ...(iconColor ? { color: iconColor } : {}),
-      ...(disabled ? { opacity: 0.4, cursor: 'default' } : {}),
-      ...style
-    }}
-  >
-    <DimeIcon name={icon} size={iconSize} />
-  </button>
-);
+}> = ({ icon, label, onClick, size = 44, iconSize = 20, containerColor, iconColor, disabled, repeatOnHold = false, style }) => {
+  const hold = useHoldToRepeat(onClick, repeatOnHold && !disabled);
+  return (
+    <button
+      type="button"
+      className="dime-glass-circle"
+      aria-label={label}
+      disabled={disabled}
+      {...(repeatOnHold ? hold : { onClick })}
+      style={{
+        width: size,
+        height: size,
+        flexShrink: 0,
+        ...(repeatOnHold ? { touchAction: 'none' } : {}),
+        ...(containerColor ? { background: containerColor } : {}),
+        ...(iconColor ? { color: iconColor } : {}),
+        ...(disabled ? { opacity: 0.4, cursor: 'default' } : {}),
+        ...style
+      }}
+    >
+      <DimeIcon name={icon} size={iconSize} />
+    </button>
+  );
+};
 
 export const GlassCapsuleButton: React.FC<{
   title: string;
@@ -55,21 +62,55 @@ export const GlassCapsuleButton: React.FC<{
   </button>
 );
 
+/** iOS `GlassSegmentedPicker`: titled segments in a glass capsule; the highlight slides to the chosen one. */
 export function GlassSegmentedPicker<T extends string>({
   value,
   options,
   onSelect,
   segmentPadding = 16,
+  fill = false,
   style
 }: {
   value: T;
   options: [T, string][];
   onSelect: (v: T) => void;
   segmentPadding?: number;
+  /** Segments share the whole width equally, for a picker that spans the page. */
+  fill?: boolean;
   style?: React.CSSProperties;
 }) {
+  const row = useRef<HTMLDivElement>(null);
+  const [spot, setSpot] = useState<{ left: number; width: number } | null>(null);
+  // Where it starts: no slide in from the edge.
+  const [gliding, setGliding] = useState(false);
+  const chosen = options.findIndex(([v]) => v === value);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = row.current?.children[chosen + 1] as HTMLElement | undefined;
+      if (!el) return;
+      const next = { left: el.offsetLeft, width: el.offsetWidth };
+      setSpot((prev) => (prev && prev.left === next.left && prev.width === next.width ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (row.current) ro.observe(row.current);
+    return () => ro.disconnect();
+  }, [chosen, options.length, fill]);
+  useEffect(() => {
+    if (spot && !gliding) requestAnimationFrame(() => setGliding(true));
+  }, [spot, gliding]);
   return (
-    <div className="dime-seg" role="tablist" style={style}>
+    <div ref={row} className={`dime-seg${fill ? ' fill' : ''}`} role="tablist" style={style}>
+      <span
+        aria-hidden
+        className="dime-seg-highlight"
+        style={{
+          opacity: spot ? 1 : 0,
+          transform: `translateX(${spot?.left ?? 0}px)`,
+          width: spot?.width ?? 0,
+          transition: gliding ? undefined : 'none'
+        }}
+      />
       {options.map(([val, label]) => {
         const selected = val === value;
         return (
@@ -216,12 +257,14 @@ export const GlassPopoverMenu: React.FC<{
 
 export const GlassPopoverRow: React.FC<{
   title: string;
+  /** A short note under the title, so a narrow menu never cuts the title to make room for it. */
+  subtitle?: string;
   detail?: string;
   icon?: React.ReactNode;
   selected?: boolean;
   destructive?: boolean;
   onClick: () => void;
-}> = ({ title, detail, icon, selected = false, destructive = false, onClick }) => (
+}> = ({ title, subtitle, detail, icon, selected = false, destructive = false, onClick }) => (
   <button
     type="button"
     className="dime-popover-row"
@@ -229,8 +272,17 @@ export const GlassPopoverRow: React.FC<{
     style={destructive ? { color: 'var(--alert-red)' } : undefined}
   >
     {icon && <span style={{ width: 24, display: 'inline-flex', justifyContent: 'center', flexShrink: 0 }}>{icon}</span>}
-    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-    <span style={{ flex: 1, minWidth: 16 }} />
+    {subtitle ? (
+      <span style={{ flex: 1, minWidth: 0, padding: '6px 0', display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--subtitle-text)', whiteSpace: 'normal' }}>{subtitle}</span>
+      </span>
+    ) : (
+      <>
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+        <span style={{ flex: 1, minWidth: 16 }} />
+      </>
+    )}
     {detail && <span style={{ color: 'var(--subtitle-text)', fontSize: 17 }}>{detail}</span>}
     <span style={{ width: 15, opacity: selected ? 1 : 0, display: 'inline-flex', alignItems: 'center' }}>
       <DimeIcon name="ic_sf_checkmark" size={15} />
@@ -387,12 +439,15 @@ export const DimeDualAmountText: React.FC<{
   fontWeight?: number;
   symbolColor?: string;
   digitColor?: string;
+  /** 2 lets a long sum go onto a second line before it gets small. */
+  maxLines?: 1 | 2;
   style?: React.CSSProperties;
   onClick?: () => void;
 }> = ({
   prefix,
   digits,
   fontSize,
+  maxLines = 1,
   fontWeight = 500,
   symbolColor = 'var(--subtitle-text)',
   digitColor = 'var(--primary-text)',
@@ -406,11 +461,11 @@ export const DimeDualAmountText: React.FC<{
         fontSize,
         fontWeight,
         lineHeight: 1.08,
-        whiteSpace: 'nowrap',
         overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        display: 'inline-block',
         maxWidth: '100%',
+        ...(maxLines === 1
+          ? { whiteSpace: 'nowrap', textOverflow: 'ellipsis', display: 'inline-block' }
+          : { whiteSpace: 'normal', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }),
         ...style
       }}
     >
@@ -587,40 +642,30 @@ export const SheetHeader: React.FC<{
   trailing?: React.ReactNode;
   style?: React.CSSProperties;
 }> = ({ title, onClose, back = false, trailing, style }) => (
+  // The title wraps on a narrow phone rather than being cut; the buttons stay level with its middle.
   <div
     style={{
       position: 'relative',
       width: '100%',
       minHeight: 44,
+      padding: '0 52px',
       display: 'flex',
       alignItems: 'center',
-      justifyContent: 'space-between',
+      justifyContent: 'center',
       ...style
     }}
   >
-    <DimeGlassCircleButton
-      icon={back ? 'ic_sf_chevron_left' : 'ic_sf_xmark'}
-      label={back ? 'Back' : 'Close'}
-      onClick={onClose}
-    />
-    <div
-      style={{
-        position: 'absolute',
-        left: 52,
-        right: 52,
-        textAlign: 'center',
-        fontSize: 20,
-        fontWeight: 600,
-        color: 'var(--primary-text)',
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        pointerEvents: 'none'
-      }}
-    >
+    <div style={{ position: 'absolute', left: 0, top: '50%', transform: 'translateY(-50%)' }}>
+      <DimeGlassCircleButton
+        icon={back ? 'ic_sf_chevron_left' : 'ic_sf_xmark'}
+        label={back ? 'Back' : 'Close'}
+        onClick={onClose}
+      />
+    </div>
+    <div style={{ textAlign: 'center', fontSize: 20, fontWeight: 600, lineHeight: 1.25, color: 'var(--primary-text)', overflowWrap: 'anywhere' }}>
       {title}
     </div>
-    <div className="row" style={{ gap: 8 }}>{trailing}</div>
+    {trailing && <div className="row" style={{ position: 'absolute', right: 0, top: '50%', transform: 'translateY(-50%)', gap: 8 }}>{trailing}</div>}
   </div>
 );
 
@@ -632,6 +677,8 @@ export const DimeAlertDialog: React.FC<{
   confirmDisabled?: boolean;
   destructive?: boolean;
   dismissLabel?: string;
+  /** What the dismiss button does, when it's more than closing (a "No" that still saves). */
+  onDismissButton?: () => void;
   children?: React.ReactNode;
 }> = ({
   title,
@@ -641,6 +688,7 @@ export const DimeAlertDialog: React.FC<{
   confirmDisabled = false,
   destructive = false,
   dismissLabel,
+  onDismissButton,
   children
 }) => (
   <DimeSheet onDismiss={onDismiss} swipe={false}>
@@ -654,7 +702,7 @@ export const DimeAlertDialog: React.FC<{
       {(dismissLabel || confirmLabel) && (
         <div className="row" style={{ gap: 12 }}>
           {dismissLabel && (
-            <button type="button" className="dime-btn glass" style={{ flex: 1 }} onClick={onDismiss}>
+            <button type="button" className="dime-btn glass" style={{ flex: 1 }} onClick={onDismissButton ?? onDismiss}>
               {dismissLabel}
             </button>
           )}
@@ -692,6 +740,47 @@ export const ChoiceRow: React.FC<{
 
 // ---- DimeNumberPad (Exact 1:1 from CommonComponents.kt) ----
 
+/**
+ * A key that, held down, repeats like a keyboard's Delete: once on the press, again after a short pause, then
+ * faster and faster until let go. Spread the returned handlers on the button; a tap still acts once.
+ */
+export function useHoldToRepeat(action: () => void, enabled = true) {
+  const latest = useRef(action);
+  latest.current = action;
+  const timer = useRef<number | null>(null);
+  const fired = useRef(false);
+  const stop = () => {
+    if (timer.current != null) window.clearTimeout(timer.current);
+    timer.current = null;
+  };
+  useEffect(() => stop, []);
+  const start = (e: React.PointerEvent) => {
+    if (!enabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    stop();
+    fired.current = true;
+    latest.current();
+    let gap = 100;
+    const tick = () => {
+      latest.current();
+      gap = Math.max(40, gap - 10);
+      timer.current = window.setTimeout(tick, gap);
+    };
+    timer.current = window.setTimeout(tick, 400);
+  };
+  return {
+    onPointerDown: start,
+    onPointerUp: stop,
+    onPointerLeave: stop,
+    onPointerCancel: stop,
+    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+    // A press already acted; a click from the keyboard (Enter, Space) still acts once.
+    onClick: () => {
+      if (fired.current) fired.current = false;
+      else if (enabled) latest.current();
+    }
+  };
+}
+
 export const DimeNumberPad: React.FC<{
   showOperatorRow: boolean;
   centsShiftMode: boolean;
@@ -699,6 +788,11 @@ export const DimeNumberPad: React.FC<{
   submitEnabled: boolean;
   submitColor?: string;
   hapticsEnabled: boolean;
+  /** The submit key's icon; null leaves its place empty. */
+  submitIcon?: IconName | null;
+  submitDescription?: string;
+  /** The height of its four rows of digits; by default a share of the screen. */
+  keysHeight?: number;
   onDigit: (d: string) => void;
   onOperator: (op: string) => void;
   onEquals: () => void;
@@ -711,6 +805,9 @@ export const DimeNumberPad: React.FC<{
   submitEnabled,
   submitColor,
   hapticsEnabled,
+  submitIcon = 'ic_sf_checkmark',
+  submitDescription = 'Submit',
+  keysHeight,
   onDigit,
   onOperator,
   onEquals,
@@ -722,10 +819,13 @@ export const DimeNumberPad: React.FC<{
     triggerHaptic(hapticsEnabled, 8);
     fn();
   };
+  // As Delete it repeats while held; as "." it types once.
+  const deleteKey = useHoldToRepeat(() => tap(onBackspace), useBackspaceSlot);
 
+  const pad = keysHeight != null ? `${keysHeight}px` : 'min(400px, 40dvh - 15px)';
   const keyStyle: React.CSSProperties = {
-    height: 'calc((40dvh - 15px) * 0.22)',
-    borderRadius: 'calc((40dvh - 15px) * 0.088)',
+    height: `calc(${pad} * 0.22)`,
+    borderRadius: `calc(${pad} * 0.088)`,
     fontSize: 34,
     fontWeight: 500,
     color: 'var(--primary-text)',
@@ -733,9 +833,10 @@ export const DimeNumberPad: React.FC<{
     alignItems: 'center',
     justifyContent: 'center'
   };
+  const gap = `calc(${pad} * 0.04)`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'calc((40dvh - 15px) * 0.04)', width: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap, width: '100%' }}>
       {showOperatorRow && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 8 }}>
           {(['÷', '×', '−', '+'] as const).map((op) => (
@@ -760,7 +861,7 @@ export const DimeNumberPad: React.FC<{
         </div>
       )}
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'calc((40dvh - 15px) * 0.04) 8px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: `${gap} 8px` }}>
         {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
           <button
             key={d}
@@ -773,15 +874,15 @@ export const DimeNumberPad: React.FC<{
           </button>
         ))}
 
-        <button
-          type="button"
-          className="dime-glass pressable"
-          style={keyStyle}
-          aria-label={useBackspaceSlot ? 'Delete last digit' : 'Decimal point'}
-          onClick={() => tap(() => (useBackspaceSlot ? onBackspace() : onDigit('.')))}
-        >
-          {useBackspaceSlot ? <DimeIcon name="ic_tag_cross" size={32} /> : '.'}
-        </button>
+        {useBackspaceSlot ? (
+          <button type="button" className="dime-glass pressable" style={{ ...keyStyle, touchAction: 'none' }} aria-label="Delete last digit" {...deleteKey}>
+            <DimeIcon name="ic_tag_cross" size={32} />
+          </button>
+        ) : (
+          <button type="button" className="dime-glass pressable" style={keyStyle} aria-label="Decimal point" onClick={() => tap(() => onDigit('.'))}>
+            .
+          </button>
+        )}
 
         <button
           type="button"
@@ -792,22 +893,26 @@ export const DimeNumberPad: React.FC<{
           0
         </button>
 
-        <button
-          type="button"
-          className="pressable"
-          disabled={!submitEnabled}
-          aria-label="Submit"
-          onClick={() => tap(onSubmit)}
-          style={{
-            ...keyStyle,
-            background: submitColor ?? 'var(--dark-bg)',
-            color: submitColor ? '#ffffff' : 'var(--light-icon)',
-            opacity: submitEnabled ? 1 : 0.35,
-            cursor: submitEnabled ? 'pointer' : 'default'
-          }}
-        >
-          <DimeIcon name="ic_sf_checkmark" size={28} />
-        </button>
+        {submitIcon == null ? (
+          <div style={keyStyle} />
+        ) : (
+          <button
+            type="button"
+            className="pressable"
+            disabled={!submitEnabled}
+            aria-label={submitDescription}
+            onClick={() => tap(onSubmit)}
+            style={{
+              ...keyStyle,
+              background: submitColor ?? 'var(--dark-bg)',
+              color: submitColor ? '#ffffff' : 'var(--light-icon)',
+              opacity: submitEnabled ? 1 : 0.35,
+              cursor: submitEnabled ? 'pointer' : 'default'
+            }}
+          >
+            <DimeIcon name={submitIcon} size={28} />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1001,6 +1106,14 @@ export const FormCard: React.FC<{ children: React.ReactNode }> = ({ children }) 
 );
 
 export const FormDivider: React.FC = () => <div className="dime-form-divider" />;
+
+/** A switch in a form card: its label, and the switch at the end. */
+export const SwitchRow: React.FC<{ label: string; checked: boolean; onChange: (v: boolean) => void }> = ({ label, checked, onChange }) => (
+  <div className="row" style={{ padding: '10px 16px', gap: 12, minHeight: 56, cursor: 'pointer' }} onClick={() => onChange(!checked)}>
+    <span style={{ flex: 1, fontSize: 17, fontWeight: 400, color: 'var(--primary-text)' }}>{label}</span>
+    <DimeToggle checked={checked} onChange={onChange} label={label} />
+  </div>
+);
 
 export const FormNote: React.FC<{ error?: boolean; children: React.ReactNode }> = ({ error, children }) => (
   <div style={{ padding: '0 16px', fontSize: 15, fontWeight: 500, color: error ? 'var(--alert-red)' : 'var(--subtitle-text)' }}>
@@ -1205,14 +1318,19 @@ export const EmojiRow: React.FC<{ emoji: string; choices: string[]; onPick: (e: 
 };
 
 /** Who pays, or where money goes; [noneLabel] is the choice that touches no account. */
+/** The choice of no account, wherever money could come from or go to one. */
+export const NO_ACCOUNT = 'No Account';
+
 export const AccountDropdown: React.FC<{
   label: string;
   accounts: Account[];
   selectedId: number | null;
-  noneLabel: string;
+  noneLabel?: string;
+  /** Said under the "none" choice in the menu: what choosing it leaves out. */
+  noneDetail?: string;
   balance?: (v: number) => string;
   onSelect: (id: number | null) => void;
-}> = ({ label, accounts, selectedId, noneLabel, balance, onSelect }) => {
+}> = ({ label, accounts, selectedId, noneLabel = NO_ACCOUNT, noneDetail, balance, onSelect }) => {
   const account = accounts.find((a) => a.id === selectedId);
   return (
     <DropdownRow label={label} value={account ? `${account.type.emoji} ${account.name}` : noneLabel} above>
@@ -1228,7 +1346,7 @@ export const AccountDropdown: React.FC<{
               onClick={() => { close(); onSelect(a.id); }}
             />
           ))}
-          <GlassPopoverRow title={noneLabel} selected={!account} onClick={() => { close(); onSelect(null); }} />
+          <GlassPopoverRow title={noneLabel} subtitle={noneDetail} selected={!account} onClick={() => { close(); onSelect(null); }} />
         </>
       )}
     </DropdownRow>
@@ -1292,6 +1410,11 @@ export const DayHeader: React.FC<{ title: string; total: string; style?: React.C
   </div>
 );
 
+/**
+ * A transaction's icon, title, subtitle and amount. Upcoming rows ([future]) are greyed out. With [onSwipeDelete],
+ * swiping left reveals a delete button: letting go past a fifth of the screen asks first (`confirmed` false), and
+ * past 42 % slides the row away and deletes straight away (`confirmed` true).
+ */
 export const TransactionRow: React.FC<{
   title: string;
   subtitle: string;
@@ -1300,16 +1423,105 @@ export const TransactionRow: React.FC<{
   icon: React.ReactNode;
   future?: boolean;
   onClick: () => void;
-}> = ({ title, subtitle, amount, amountColor, icon, future = false, onClick }) => (
-  <button type="button" className="dime-tx-row" onClick={onClick}>
-    {icon}
-    <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-      <span className="ellipsis" style={{ fontSize: 17, fontWeight: 500, color: future ? 'var(--subtitle-text)' : 'var(--primary-text)' }}>{title}</span>
-      <span className="ellipsis" style={{ fontSize: 15, fontWeight: 500, color: future ? 'var(--lighter-text)' : 'var(--subtitle-text)' }}>{subtitle}</span>
-    </span>
-    <span style={{ fontSize: amount.length > 15 ? 13 : 17, fontWeight: 600, whiteSpace: 'nowrap', color: future ? 'var(--subtitle-text)' : amountColor }}>{amount}</span>
-  </button>
-);
+  onSwipeDelete?: (confirmed: boolean) => void;
+}> = ({ title, subtitle, amount, amountColor, icon, future = false, onClick, onSwipeDelete }) => {
+  const [offset, setOffset] = useState(0);
+  const [settling, setSettling] = useState(false);
+  const drag = useRef<{ x: number; y: number; id: number; active: boolean } | null>(null);
+  const moved = useRef(false);
+  const width = () => Math.max(1, window.innerWidth);
+  const asks = Math.abs(offset) > width() * 0.2;
+  const deletes = Math.abs(offset) > width() * 0.42;
+  const lastStage = useRef(0);
+  const stage = deletes ? 2 : asks ? 1 : 0;
+  useEffect(() => {
+    if (stage > lastStage.current && navigator.vibrate) navigator.vibrate(stage === 2 ? 12 : 6);
+    lastStage.current = stage;
+  }, [stage]);
+
+  const handlers = onSwipeDelete ? {
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      drag.current = { x: e.clientX, y: e.clientY, id: e.pointerId, active: false };
+      moved.current = false;
+      setSettling(false);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+      const d = drag.current;
+      if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.active) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { drag.current = null; return; }
+        if (dx < -10 && Math.abs(dx) > Math.abs(dy)) {
+          d.active = true;
+          moved.current = true;
+          try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* the pointer already went away */ }
+        } else return;
+      }
+      setOffset(Math.min(0, dx));
+    },
+    onPointerUp: () => {
+      const d = drag.current;
+      drag.current = null;
+      if (!d?.active) return;
+      setSettling(true);
+      const distance = Math.abs(offset);
+      if (distance > width() * 0.42) {
+        setOffset(-width());
+        window.setTimeout(() => onSwipeDelete(true), 300);
+      } else {
+        if (distance > width() * 0.2) onSwipeDelete(false);
+        setOffset(0);
+      }
+    },
+    onPointerCancel: () => {
+      drag.current = null;
+      setSettling(true);
+      setOffset(0);
+    }
+  } : {};
+
+  const reveal = Math.min(1, Math.abs(offset) / (width() * 0.2));
+  return (
+    <div style={{ position: 'relative' }}>
+      {onSwipeDelete && offset !== 0 && (
+        <span
+          aria-hidden
+          style={{
+            position: 'absolute', right: 10, top: '50%', width: 44, height: 44, marginTop: -22, borderRadius: 999,
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            background: deletes ? 'color-mix(in srgb, var(--alert-red) 35%, transparent)' : 'var(--glass-tint)',
+            color: deletes ? 'var(--alert-red)' : 'var(--primary-text)',
+            opacity: reveal,
+            transform: `translateX(${Math.max(0, 66 + offset)}px) scale(${(0.6 + 0.4 * reveal) * (deletes ? 1.08 : 1)})`,
+            transition: 'transform 0.2s cubic-bezier(.3,1.4,.5,1), background 0.15s'
+          }}
+        >
+          <DimeIcon name={deletes ? 'ic_sf_trash_fill' : 'ic_sf_trash'} size={20} />
+        </span>
+      )}
+      <button
+        type="button"
+        className="dime-tx-row"
+        onClick={() => { if (!moved.current) onClick(); moved.current = false; }}
+        style={{
+          transform: offset ? `translateX(${offset}px)` : undefined,
+          transition: settling ? 'transform 0.3s ease' : undefined,
+          touchAction: onSwipeDelete ? 'pan-y' : undefined
+        }}
+        {...handlers}
+      >
+        {icon}
+        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span className="ellipsis" style={{ fontSize: 17, fontWeight: 500, color: future ? 'var(--subtitle-text)' : 'var(--primary-text)' }}>{title}</span>
+          <span className="ellipsis" style={{ fontSize: 15, fontWeight: 500, color: future ? 'var(--lighter-text)' : 'var(--subtitle-text)' }}>{subtitle}</span>
+        </span>
+        <span style={{ fontSize: amount.length > 15 ? 13 : 17, fontWeight: 600, whiteSpace: 'nowrap', color: future ? 'var(--subtitle-text)' : amountColor }}>{amount}</span>
+      </button>
+    </div>
+  );
+};
 
 /** Makes a category, or edits [editing]. */
 export const NewCategoryDialog: React.FC<{

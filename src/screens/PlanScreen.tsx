@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useBarya } from '../store';
 import { Account, Budget, Debt, Goal } from '../types';
 import { formatCurrency } from '../analytics';
@@ -6,17 +6,30 @@ import { AccountEditor, AccountsCard, AccountsSheet, EMPTY_ACCOUNT, TransferDial
 import { BudgetEditor, BudgetTile, OverallBudgetCard } from '../components/Budgets';
 import { DebtEditor, DebtFilter, DebtsContent, newDebt } from '../components/Debts';
 import { EMPTY_GOAL, GoalsContent } from '../components/Goals';
-import { DimeEmptyState, DimeGlassCircleButton, GlassSegmentedPicker } from '../components/DimePrimitives';
+import { DimeEmptyState, GlassSegmentedPicker } from '../components/DimePrimitives';
+import { DimeIcon } from '../icons';
 
 type Section = 'BUDGETS' | 'DEBTS' | 'GOALS';
 const SECTIONS: [Section, string][] = [['BUDGETS', 'Budgets'], ['DEBTS', 'Debts'], ['GOALS', 'Goals']];
-const NEW_LABEL: Record<Section, string> = { BUDGETS: 'New budget', DEBTS: 'New debt', GOALS: 'New goal' };
+const NEW_LABEL: Record<Section, string> = { BUDGETS: 'New Budget', DEBTS: 'New Debt', GOALS: 'New Goal' };
 
-export const PlanScreen: React.FC = () => {
+/** Where a notification sends Plan: a section, or straight to a new budget. */
+export type PlanTarget = 'budgets' | 'debts' | 'new-budget';
+
+export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?: () => void }> = ({ target, onTargetHandled }) => {
   const {
     overallBudgetStatus: overall, categoryBudgetStatuses: perCategory, categories, accounts, currency, today,
-    saveAccount, deleteAccount, moveMoney, deleteTransfer, showToast
+    saveAccount, deleteAccount, moveMoney, deleteTransfer, borrowFromAccount, showToast, budgets, debts
   } = useBarya();
+  const [narrow, setNarrow] = useState(() => window.innerWidth < 380);
+  useEffect(() => {
+    const resize = () => setNarrow(window.innerWidth < 380);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  /** What the user still owes a managed account. */
+  const owedTo = (id: number) =>
+    debts.filter((d) => d.managedAccountId === id && d.direction === 'I_OWE').reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0);
   const [section, setSection] = useState<Section>('BUDGETS');
   const [debtFilter, setDebtFilter] = useState<DebtFilter>('OWED_TO_ME');
   const [budget, setBudget] = useState<Budget | null>(null);
@@ -39,6 +52,13 @@ export const PlanScreen: React.FC = () => {
       source: 'CASH'
     });
   };
+  useEffect(() => {
+    if (!target) return;
+    setSection(target === 'debts' ? 'DEBTS' : 'BUDGETS');
+    if (target === 'new-budget') openNewBudget();
+    onTargetHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
   const add = () => {
     if (section === 'BUDGETS') openNewBudget();
     else if (section === 'GOALS') setGoal(EMPTY_GOAL);
@@ -48,9 +68,23 @@ export const PlanScreen: React.FC = () => {
   return (
     <div>
       <div className="dime-top-bar">
-        <div className="row" style={{ justifyContent: 'space-between', gap: 12, padding: '16px 16px 12px' }}>
-          <GlassSegmentedPicker value={section} options={SECTIONS} segmentPadding={14} onSelect={(s) => { setSection(s); window.scrollTo(0, 0); }} />
-          <DimeGlassCircleButton icon="ic_plus" label={NEW_LABEL[section]} onClick={add} />
+        {/* The choices in their capsule on the left, "+ New" on the right. On a narrow phone the choices share the width
+            left over, so each still reads in full. */}
+        <div className="row" style={{ gap: 8, minHeight: 44, padding: '12px 16px' }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'flex' }}>
+            <GlassSegmentedPicker
+              value={section}
+              options={SECTIONS}
+              segmentPadding={narrow ? 6 : 16}
+              fill={narrow}
+              style={narrow ? { width: '100%' } : undefined}
+              onSelect={(s) => { setSection(s); window.scrollTo(0, 0); }}
+            />
+          </div>
+          <button type="button" className="dime-glass-capsule pressable" aria-label={NEW_LABEL[section]} onClick={add} style={{ height: 44, padding: '0 16px 0 14px', gap: 6, flexShrink: 0 }}>
+            <DimeIcon name="ic_sf_plus" size={15} />
+            <span style={{ fontSize: 15, fontWeight: 600, whiteSpace: 'nowrap' }}>New</span>
+          </button>
         </div>
       </div>
 
@@ -79,14 +113,16 @@ export const PlanScreen: React.FC = () => {
       {moving && (
         <TransferDialog
           onDismiss={() => setMoving(false)}
-          onMove={(from, to, amount) => {
-            const transfer = moveMoney(from, to, amount);
+          onMove={(from, to, amount, asDebt) => {
             setMoving(false);
+            // Back to the page, where the confirmation and its Undo show.
             setShowAccounts(false);
-            if (transfer) {
-              const name = accounts.find((a) => a.id === to)?.name;
-              showToast(`Moved ${formatCurrency(amount, currency)} to ${name}`, () => deleteTransfer(transfer.id));
+            if (asDebt) {
+              borrowFromAccount(from, amount, to.id, '');
+              return;
             }
+            const transfer = moveMoney(from.id, to.id, amount);
+            if (transfer) showToast(`Moved ${formatCurrency(amount, currency)} to ${to.name}`, () => deleteTransfer(transfer.id));
           }}
         />
       )}
@@ -95,6 +131,8 @@ export const PlanScreen: React.FC = () => {
           initial={account}
           others={accounts}
           onDismiss={() => setAccount(null)}
+          budgetsOnIt={account.id ? budgets.filter((b) => b.sourceAccountId === account.id).length : 0}
+          owedToIt={owedTo(account.id)}
           onSave={(a) => { saveAccount(a); setAccount(null); }}
           onDelete={account.id ? () => { deleteAccount(account.id); setAccount(null); } : undefined}
         />

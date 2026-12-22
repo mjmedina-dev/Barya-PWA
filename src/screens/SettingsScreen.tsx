@@ -1,4 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { biometricAvailable, enrollBiometric } from '../biometric';
+import { notificationsSupported, requestNotifications } from '../reminders';
 import { DimeIcon, IconName } from '../icons';
 import { useBarya } from '../store';
 import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, TransactionType } from '../types';
@@ -61,7 +63,8 @@ const Row: React.FC<RowProps & { value?: string; disabled?: boolean; onClick: ()
 const ToggleRow: React.FC<RowProps & { checked: boolean; onChange: (v: boolean) => void }> = ({ icon, badge, title, checked, onChange }) => (
   <div className="dime-settings-row" style={{ cursor: 'pointer' }} onClick={() => onChange(!checked)}>
     <Badge icon={icon} badge={badge} />
-    <span className="ellipsis" style={{ flex: 1, fontSize: 17, fontWeight: 500 }}>{title}</span>
+    {/* Long names wrap on a narrow phone instead of being cut. */}
+    <span className="clamp-2" style={{ flex: 1, minWidth: 0, padding: '6px 8px 6px 0', fontSize: 17, fontWeight: 500 }}>{title}</span>
     <DimeToggle checked={checked} onChange={onChange} label={title} />
   </div>
 );
@@ -176,12 +179,54 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
             style={{ color: 'var(--alert-red)' }}
             onClick={() => {
               clearPinFailures();
-              updateSettings((s) => ({ ...s, passcode: '' }));
+              updateSettings((s) => ({ ...s, passcode: '', biometricUnlock: false }));
               onDismiss();
             }}
           >
             Turn Off PIN
           </button>
+        )}
+      </div>
+    </DimeAlertDialog>
+  );
+};
+
+/** "8:00 PM". */
+function formatReminderTime(hour: number, minute: number): string {
+  return `${hour % 12 === 0 ? 12 : hour % 12}:${String(minute).padStart(2, '0')} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+const ReminderTimeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
+  const { settings, updateSettings } = useBarya();
+  const [random, setRandom] = useState(settings.reminderRandomTime);
+  const [time, setTime] = useState(`${String(settings.reminderHour).padStart(2, '0')}:${String(settings.reminderMinute).padStart(2, '0')}`);
+  return (
+    <DimeAlertDialog
+      title="Budget Reminder Time"
+      onDismiss={onDismiss}
+      dismissLabel="Cancel"
+      confirmLabel="Save"
+      onConfirm={() => {
+        const [h, m] = time.split(':').map(Number);
+        updateSettings((s) => ({ ...s, reminderRandomTime: random, reminderHour: Number.isFinite(h) ? h : s.reminderHour, reminderMinute: Number.isFinite(m) ? m : s.reminderMinute }));
+        onDismiss();
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>Barya will remind you once a day to review your budget and record expenses.</span>
+        <div className="dime-settings-card">
+          <ToggleRow icon="ic_sf_sparkles" badge="magenta" title="Random Time Each Day" checked={random} onChange={setRandom} />
+        </div>
+        {random ? (
+          <span style={{ fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>A reminder is sent at a random time between 9:00 AM and 8:59 PM each day.</span>
+        ) : (
+          <input
+            type="time"
+            aria-label="Reminder time"
+            className="dime-time-input"
+            value={time}
+            onChange={(e) => e.target.value && setTime(e.target.value)}
+          />
         )}
       </div>
     </DimeAlertDialog>
@@ -219,7 +264,7 @@ async function saveFile(name: string, type: string, text: string): Promise<boole
   return true;
 }
 
-type Dialog = 'install' | 'currency' | 'theme' | 'font' | 'numbers' | 'week' | 'pin' | 'autoLock' | 'erase' | 'restore' | 'licenses' | 'newCategory';
+type Dialog = 'reminderTime' | 'install' | 'currency' | 'theme' | 'font' | 'numbers' | 'week' | 'pin' | 'autoLock' | 'erase' | 'restore' | 'licenses' | 'newCategory';
 
 export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFile }) => {
   const {
@@ -234,6 +279,26 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
   const [editing, setEditing] = useState<Category | null>(null);
   const [deleting, setDeleting] = useState<Category | null>(null);
   const [inUse, setInUse] = useState<string | null>(null);
+  const [canUseBiometrics, setCanUseBiometrics] = useState(false);
+  useEffect(() => { void biometricAvailable().then(setCanUseBiometrics); }, []);
+  /** Turns a notification on, asking for permission first; turned back off when the browser says no. */
+  const notify = <K extends keyof typeof settings>(key: K) => (on: boolean) => {
+    updateSettings((s) => ({ ...s, [key]: on }));
+    if (!on) return;
+    void requestNotifications().then((allowed) => {
+      if (allowed) return;
+      updateSettings((s) => ({ ...s, [key]: false }));
+      showToast(notificationsSupported() ? 'Notifications are blocked for Barya' : 'Add Barya to your Home Screen to get reminders');
+    });
+  };
+  const toggleBiometrics = async (on: boolean) => {
+    if (!on) {
+      updateSettings((s) => ({ ...s, biometricUnlock: false }));
+      return;
+    }
+    const credential = await enrollBiometric();
+    if (credential) updateSettings((s) => ({ ...s, biometricUnlock: true, biometricCredential: credential }));
+  };
   const filePicker = useRef<HTMLInputElement>(null);
   const close = () => setDialog(null);
   const open = (next: typeof page) => {
@@ -294,6 +359,26 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
             <Divider />
             <Row icon="ic_sf_ellipsis" badge="salmon" title="More" value="Entry, display" onClick={() => open('MORE')} />
           </Section>
+          <Section title="Reminders">
+            <ToggleRow icon="ic_sf_bell" badge="salmon" title="Daily Reminder" checked={settings.reminderEnabled} onChange={notify('reminderEnabled')} />
+            <Divider />
+            <Row
+              icon="ic_sf_sun"
+              badge="blue"
+              title="Reminder Time"
+              disabled={!settings.reminderEnabled}
+              value={settings.reminderRandomTime ? 'Random' : formatReminderTime(settings.reminderHour, settings.reminderMinute)}
+              onClick={() => setDialog('reminderTime')}
+            />
+            <Divider />
+            <ToggleRow icon="ic_dime_budget" badge="apricot" title="Budget Alerts (50/80/100%)" checked={settings.budgetAlerts} onChange={notify('budgetAlerts')} />
+            <Divider />
+            <ToggleRow icon="ic_repeat" badge="ocean" title="Bill Reminders (day before)" checked={settings.billReminders} onChange={notify('billReminders')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_debt" badge="indigo" title="Debt Due Reminders" checked={settings.debtReminders} onChange={notify('debtReminders')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_export" badge="mint" title="Monthly Backup Reminder" checked={settings.backupReminder} onChange={notify('backupReminder')} />
+          </Section>
           <Section title="Security">
             <Row icon="ic_sf_lock" badge="periwinkle" title="App Lock (PIN)" value={settings.passcode ? 'PIN On' : 'Off'} onClick={() => setDialog('pin')} />
             {settings.passcode && (
@@ -306,6 +391,12 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
                   value={AUTO_LOCK.find(([s]) => s === settings.autoLockSeconds)?.[1] ?? `After ${settings.autoLockSeconds}s`}
                   onClick={() => setDialog('autoLock')}
                 />
+                {canUseBiometrics && (
+                  <>
+                    <Divider />
+                    <ToggleRow icon="ic_sf_lock" badge="leaf" title="Unlock with Biometrics" checked={settings.biometricUnlock} onChange={(on) => void toggleBiometrics(on)} />
+                  </>
+                )}
               </>
             )}
           </Section>
@@ -425,6 +516,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
           Only the currency sign changes. Your amounts stay the same numbers; they aren&apos;t converted.
         </DimeAlertDialog>
       )}
+      {dialog === 'reminderTime' && <ReminderTimeDialog onDismiss={close} />}
       {dialog === 'theme' && <ChoiceDialog title="Theme" options={THEMES} selected={settings.themeMode} onSelect={set('themeMode')} onDismiss={close} />}
       {dialog === 'font' && <ChoiceDialog title="Font" options={FONTS.map(([k, l]) => [k, l])} selected={settings.appFont} onSelect={set('appFont')} onDismiss={close} />}
       {dialog === 'numbers' && <ChoiceDialog title="Number Entry" options={NUMBER_ENTRY.map(([k, l]) => [k, l])} selected={settings.numberEntryMode} onSelect={set('numberEntryMode')} onDismiss={close} />}

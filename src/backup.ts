@@ -28,7 +28,8 @@ export interface BackupSnapshot {
 }
 
 const FORMAT = 'barya-backup';
-const VERSION = 2;
+/** Format 3 marks accounts that hold someone else's money or are left out of the totals, and links entries to their debts. */
+const VERSION = 3;
 
 export function encodeBackup(snapshot: BackupSnapshot): string {
   const root: Record<string, unknown> = {
@@ -55,7 +56,10 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       repeat: t.repeatCycle,
       ...(t.templateId != null ? { templateId: t.templateId } : {}),
       ...(t.accountId != null ? { accountId: t.accountId } : {}),
-      ...(t.lastGeneratedEpochDay != null ? { lastGenerated: t.lastGeneratedEpochDay } : {})
+      ...(t.lastGeneratedEpochDay != null ? { lastGenerated: t.lastGeneratedEpochDay } : {}),
+      ...(t.debtId != null ? { debtId: t.debtId } : {}),
+      ...(t.debtPart != null ? { debtPart: t.debtPart } : {}),
+      ...(t.debtPair != null ? { debtPair: t.debtPair } : {})
     })),
     budgets: snapshot.budgets.map((b) => ({
       id: b.id,
@@ -79,7 +83,8 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       created: d.createdEpochDay,
       ...(d.dueEpochDay != null ? { due: d.dueEpochDay } : {}),
       settled: d.isSettled,
-      ...(d.paidBeforeSettle != null ? { paidBeforeSettle: d.paidBeforeSettle } : {})
+      ...(d.paidBeforeSettle != null ? { paidBeforeSettle: d.paidBeforeSettle } : {}),
+      ...(d.managedAccountId != null ? { managedAccount: d.managedAccountId } : {})
     })),
     accounts: (snapshot.accounts ?? []).map((a) => ({
       id: a.id,
@@ -87,7 +92,9 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       type: accountTypeKey(a.type),
       balance: a.balance,
       color: a.colorHex,
-      digits: a.lastDigits
+      digits: a.lastDigits,
+      held: Boolean(a.isHeld),
+      included: a.included !== false
     })),
     goals: (snapshot.goals ?? []).map((g) => ({
       id: g.id,
@@ -105,7 +112,8 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       to: t.toAccountId,
       amount: t.amount,
       date: t.dateEpochDay,
-      createdAt: t.createdAtMillis
+      createdAt: t.createdAtMillis,
+      ...(t.debtId != null ? { debtId: t.debtId } : {})
     })),
     goalMoves: (snapshot.goalMoves ?? []).map((m) => ({
       id: m.id,
@@ -166,7 +174,10 @@ export function decodeBackup(text: string): BackupSnapshot {
       repeatCycle: ['NONE', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].includes(o.repeat) ? o.repeat : 'NONE',
       templateId: o.templateId != null ? Number(o.templateId) : null,
       lastGeneratedEpochDay: o.lastGenerated != null ? Number(o.lastGenerated) : null,
-      accountId: o.accountId != null ? Number(o.accountId) : null
+      accountId: o.accountId != null ? Number(o.accountId) : null,
+      debtId: o.debtId != null ? Number(o.debtId) : null,
+      debtPart: ['ORIGIN', 'PAYMENT', 'RETURN'].includes(o.debtPart) ? o.debtPart : null,
+      debtPair: o.debtPair != null ? Number(o.debtPair) : null
     };
   });
 
@@ -201,8 +212,12 @@ export function decodeBackup(text: string): BackupSnapshot {
     createdEpochDay: Number(o.created),
     dueEpochDay: o.due != null ? Number(o.due) : null,
     isSettled: Boolean(o.settled),
-    paidBeforeSettle: o.paidBeforeSettle != null ? Number(o.paidBeforeSettle) : null
+    paidBeforeSettle: o.paidBeforeSettle != null && Number(o.paidBeforeSettle) >= 0 ? Number(o.paidBeforeSettle) : null,
+    managedAccountId: o.managedAccount != null ? Number(o.managedAccount) : null
   }));
+  for (const d of debts) {
+    if (!(d.totalAmount > 0) || !(d.paidAmount >= 0)) throw new Error('Invalid debt amount in backup');
+  }
 
   const accounts: Account[] | undefined = Array.isArray(root.accounts)
     ? root.accounts.map((o: any) => ({
@@ -211,7 +226,9 @@ export function decodeBackup(text: string): BackupSnapshot {
         type: accountTypeFromKey(o.type),
         balance: Number(o.balance ?? 0),
         colorHex: Number(o.color ?? 0xFF279AF4),
-        lastDigits: String(o.digits ?? '')
+        lastDigits: String(o.digits ?? ''),
+        isHeld: Boolean(o.held),
+        included: o.included !== false
       }))
     : undefined;
 
@@ -235,7 +252,8 @@ export function decodeBackup(text: string): BackupSnapshot {
         toAccountId: Number(o.to),
         amount: Number(o.amount),
         dateEpochDay: Number(o.date),
-        createdAtMillis: Number(o.createdAt ?? Date.now())
+        createdAtMillis: Number(o.createdAt ?? Date.now()),
+        debtId: o.debtId != null ? Number(o.debtId) : null
       }))
     : undefined;
 

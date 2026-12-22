@@ -16,5 +16,10 @@ npm run build    # production build + Service Worker precache in dist/
 npm run preview  # preview production build locally
 ```
 
+## Matches Barya for Android 25.21.11.11
+Every screen, flow and calculation follows the Android app: accounts (personal and managed), budgets, debts, goals, insights, the Light, OLED Dark, Pink and Coastal themes, PIN lock with Face ID / fingerprint unlock, and daily, bill, debt, budget and backup reminders.
+
+Web limits: reminders fire while Barya is open or brought back on screen (on iPhone, only after it's added to the Home Screen, iOS 16.4+), and there are no home-screen widgets.
+
 ## Android Compatibility
-- Full JSON backups (`barya-backup` format v2) and CSV exports/imports are compatible with the Android version of Barya.
+- Full JSON backups (`barya-backup` format v3) and CSV exports/imports are compatible with the Android version of Barya.
