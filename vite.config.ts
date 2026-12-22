@@ -14,7 +14,7 @@ export default defineConfig({
         short_name: 'Barya',
         description: 'Know your money, down to the last coin. Fast, minimalist, 100% offline tracker.',
         theme_color: '#000000',
-        background_color: '#000000',
+        background_color: '#0A0A0C',
         display: 'standalone',
         orientation: 'any',
         scope: './',
@@ -25,15 +25,13 @@ export default defineConfig({
           { name: 'Add income', short_name: 'Add income', description: 'Log a new income', url: './?open=add-income', icons: [{ src: 'shortcuts/income.png', sizes: '192x192', type: 'image/png' }] },
           { name: 'Insights', short_name: 'Insights', description: 'Open spending insights', url: './?open=insights', icons: [{ src: 'shortcuts/insights.png', sizes: '192x192', type: 'image/png' }] }
         ],
+        // Round, as Android draws Barya's launch screen and round launcher icon; the maskable ones fill the square
+        // so a launcher can cut them to its own shape, keeping the same middle part Android's launcher shows.
         icons: [
-          { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },
-          {
-            src: 'icon.svg',
-            sizes: 'any',
-            type: 'image/svg+xml',
-            purpose: 'any maskable'
-          }
+          { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+          { src: 'maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
         ]
       },
       workbox: {

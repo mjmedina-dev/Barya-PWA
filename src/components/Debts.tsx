@@ -29,6 +29,12 @@ export type DebtFilter = DebtDirection | 'SETTLED';
 const DIRECTION_LABEL: Record<DebtDirection, string> = { OWED_TO_ME: 'They Owe Me', I_OWE: 'I Owe' };
 const BADGE_LABEL: Record<DebtDirection, string> = { OWED_TO_ME: 'Owed to you', I_OWE: 'You owe' };
 const isDone = (d: Debt) => d.isSettled || debtRemaining(d) <= 0.005;
+/** DimeDatabase.getAllDebts' order: open ones first, then those due soonest (undated last), then the newest. */
+const debtOrder = (a: Debt, b: Debt) =>
+  Number(a.isSettled) - Number(b.isSettled) ||
+  Number(a.dueEpochDay == null) - Number(b.dueEpochDay == null) ||
+  (a.dueEpochDay ?? 0) - (b.dueEpochDay ?? 0) ||
+  b.id - a.id;
 
 export const newDebt = (direction: DebtDirection, today: number): Debt => ({
   id: 0,
@@ -48,7 +54,10 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
   const { debts, debtSummary, currency, today, reopenDebt } = useBarya();
   const [paying, setPaying] = useState<{ debt: Debt; full: boolean } | null>(null);
   const [reopening, setReopening] = useState<Debt | null>(null);
-  const shown = useMemo(() => debts.filter((d) => (filter === 'SETTLED' ? isDone(d) : d.direction === filter && !isDone(d))), [debts, filter]);
+  const shown = useMemo(
+    () => debts.filter((d) => (filter === 'SETTLED' ? isDone(d) : d.direction === filter && !isDone(d))).sort(debtOrder),
+    [debts, filter]
+  );
 
   if (!debts.length) {
     return (
@@ -94,7 +103,7 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
           fontSize={34}
           fontWeight={600}
           digitColor={net > 0.005 ? 'var(--income-green)' : net < -0.005 ? 'var(--alert-red)' : undefined}
-          style={{ margin: '6px 0 12px', lineHeight: 1.25 }}
+          style={{ margin: '6px 0 12px' }}
         />
         <div style={{ display: 'flex', gap: 8 }}>
           {side('OWED_TO_ME', debtSummary.totalOwedToMe, 'var(--income-green)')}
@@ -105,7 +114,7 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
       {(settled || debtSummary.settledCount > 0) && (
         <div className="row" style={{ justifyContent: 'space-between', padding: '0 8px 0 16px', fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}>
           <span>{settled ? 'Settled' : DIRECTION_LABEL[filter as DebtDirection]}</span>
-          <button type="button" style={{ padding: '12px 8px', fontWeight: 600, color: 'var(--primary-text)' }} onClick={() => onFilter(settled ? 'OWED_TO_ME' : 'SETTLED')}>
+          <button type="button" style={{ padding: '12px 8px', borderRadius: 14, fontSize: 15, fontWeight: 600, color: 'var(--primary-text)' }} onClick={() => onFilter(settled ? 'OWED_TO_ME' : 'SETTLED')}>
             {settled ? 'Show active' : `Settled (${debtSummary.settledCount})`}
           </button>
         </div>

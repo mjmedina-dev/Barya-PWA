@@ -10,11 +10,13 @@ import { REPEAT_SHORT } from '../labels';
 import { InsightsCard } from '../components/Cards';
 import { CashFlowChart, CashPoint, ChartBucket, ShareBar, SpendingChart } from '../components/Charts';
 import {
-  CategoryIcon, DimeCalendar, DimeDualAmountText, DimeEmptyState, DimeSheet, GlassPopoverMenu, GlassPopoverRow, GlassSegmentedPicker, SheetHeader, TransactionRow
+  CategoryIcon, DimeCalendar, DimeDualAmountText, DimeEmptyState, DimeGlassCircleButton, DimeSheet, GlassSegmentedPicker, SheetHeader, TitleMenu, TransactionRow
 } from '../components/DimePrimitives';
 
 type Frame = 'WEEK' | 'MONTH' | 'YEAR' | 'CUSTOM';
-const FRAMES: [Frame, string][] = [['WEEK', 'Week'], ['MONTH', 'Month'], ['YEAR', 'Year'], ['CUSTOM', 'Custom Range']];
+const FRAME_LABEL: Record<Frame, string> = { WEEK: 'Week', MONTH: 'Month', YEAR: 'Year', CUSTOM: 'Custom Range' };
+/** The title's menu: the custom range comes from the calendar button beside it. */
+const FRAMES: [Exclude<Frame, 'CUSTOM'>, string][] = [['WEEK', 'Week'], ['MONTH', 'Month'], ['YEAR', 'Year']];
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 type Route =
@@ -74,7 +76,7 @@ const CardTitle: React.FC<{ children: string; style?: React.CSSProperties }> = (
 
 const Amount: React.FC<{ value: number; size: number; style?: React.CSSProperties }> = ({ value, size, style }) => {
   const { currency } = useBarya();
-  return <DimeDualAmountText {...splitCurrency(Math.abs(value), currency)} fontSize={size} fontWeight={600} style={{ lineHeight: 1.25, ...style }} />;
+  return <DimeDualAmountText {...splitCurrency(Math.abs(value), currency)} fontSize={size} fontWeight={600} style={{ ...style }} />;
 };
 
 const CategoryRow: React.FC<{ item: CategoryBreakdownItem; onClick: () => void }> = ({ item, onClick }) => {
@@ -117,7 +119,8 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   const [range, setRange] = useState<[number, number] | null>(null);
   const [route, setRoute] = useState<Route | null>(null);
   const [calendar, setCalendar] = useState<'DAY' | 'RANGE' | null>(null);
-  const [menu, setMenu] = useState(false);
+  // A sideways swipe on the Spent card steps to the period before or after, as its arrows do.
+  const swipe = React.useRef<number | null>(null);
 
   const custom = frame === 'CUSTOM' && range != null;
   const frameRange = (o: number) => periodRange(frame === 'CUSTOM' ? 'YEAR' : frame, today, monday, o)!;
@@ -195,19 +198,48 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   };
   const signed = (sign: string, value: number) => {
     const parts = splitCurrency(Math.abs(value), currency);
-    return <DimeDualAmountText prefix={sign + parts.prefix} digits={parts.digits} fontSize={20} fontWeight={600} style={{ marginTop: 6, lineHeight: 1.25 }} />;
+    return <DimeDualAmountText prefix={sign + parts.prefix} digits={parts.digits} fontSize={20} fontWeight={600} style={{ marginTop: 6 }} />;
   };
 
+  // InsightsScreen.kt's header: with entries, the title is the time frame's menu, and a calendar button picks dates.
   const header = (
-    <div className="dime-header-fade" style={{ padding: 'env(safe-area-inset-top, 0px) 0 10px', marginTop: 'calc(-1 * env(safe-area-inset-top, 0px))', pointerEvents: 'none' }}>
-      <h1 style={{ margin: 0, padding: '16px 16px 0', minHeight: 60, fontSize: 28, fontWeight: 600, lineHeight: 1.3 }}>Insights</h1>
+    <div className="dime-header-fade" style={{ padding: 'env(safe-area-inset-top, 0px) 0 10px', marginTop: 'calc(-1 * env(safe-area-inset-top, 0px))' }}>
+      <div className="row" style={{ gap: 8, minHeight: 44, padding: '12px 16px' }}>
+        {!past.length ? (
+          <h1 style={{ flex: 1, margin: 0, fontSize: 28, fontWeight: 600 }}>Insights</h1>
+        ) : (
+          <>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <TitleMenu
+                page="Insights"
+                title={FRAME_LABEL[frame]}
+                selection={frame}
+                options={FRAMES}
+                onSelect={(f) => {
+                  const picked = f as Exclude<Frame, 'CUSTOM'>;
+                  setFrame(picked);
+                  setOffset(0);
+                  setSelectedPeriod(picked);
+                }}
+              />
+            </div>
+            <DimeGlassCircleButton
+              icon="ic_sf_calendar"
+              label="Choose dates"
+              iconSize={20}
+              containerColor={custom ? 'color-mix(in srgb, var(--primary-text) 30%, transparent)' : undefined}
+              onClick={() => setCalendar('RANGE')}
+            />
+          </>
+        )}
+      </div>
     </div>
   );
   if (!past.length) {
     return (
       <div>
         {header}
-        <div style={{ minHeight: 'calc(100dvh - 70px - env(safe-area-inset-top, 0px))', paddingBottom: 'var(--tab-clearance)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ minHeight: 'calc(100dvh - 78px - env(safe-area-inset-top, 0px))', paddingTop: 64, paddingBottom: 'var(--tab-clearance)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <DimeEmptyState icon="ic_sf_chart_bar" title="No insights yet" />
         </div>
       </div>
@@ -237,19 +269,45 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   return (
     <div>
       {header}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '0 16px calc(var(--tab-clearance) + 56px)' }}>
-        <InsightsCard>
-          <CardTitle>Spent</CardTitle>
-          <Amount value={spent} size={34} style={{ marginTop: 4 }} />
-          {forecast != null && <div className="ellipsis card-sub" style={{ marginTop: 2 }}>On track for {money(forecast)}</div>}
-          {change !== 0 && (
-            <div className="row" style={{ marginTop: 2, gap: 4, fontSize: 15, fontWeight: 500, color: change > 0 ? 'var(--alert-red)' : 'var(--income-green)' }}>
-              <DimeIcon name="ic_sf_arrow_up" size={13} style={{ transform: change > 0 ? undefined : 'rotate(180deg)' }} />
-              <span className="ellipsis">{Math.abs(change)}% {change > 0 ? 'more' : 'less'} than {previousName}</span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, padding: '0 16px var(--tab-clearance)' }}>
+        {/* Dime's Spent card: the period and its arrows, the total, where it's heading and how that compares, then the chart. */}
+        <div
+          onPointerDown={(e) => { swipe.current = custom ? null : e.clientX; }}
+          onPointerUp={(e) => {
+            if (swipe.current == null) return;
+            const moved = e.clientX - swipe.current;
+            swipe.current = null;
+            if (moved > 60) setOffset((o) => o - 1);
+            else if (moved < -60) setOffset((o) => o + 1);
+          }}
+          onPointerCancel={() => { swipe.current = null; }}
+          style={{ touchAction: 'pan-y' }}
+        >
+          <InsightsCard>
+            <div className="row" style={{ gap: 8 }}>
+              <span className="ellipsis" style={{ flex: 1, fontSize: 17, fontWeight: 600, fontFeatureSettings: '"tnum"' }}>{title}</span>
+              {/* The arrows step through weeks, months and years, with or without entries in them; a custom range has no neighbours. */}
+              {!custom && (
+                <>
+                  <button type="button" aria-label="Previous" className="insights-chevron pressable" onClick={() => setOffset((o) => o - 1)}><DimeIcon name="ic_sf_chevron_left" size={14} /></button>
+                  <button type="button" aria-label="Next" className="insights-chevron pressable" onClick={() => setOffset((o) => o + 1)}><DimeIcon name="ic_sf_chevron_right" size={14} /></button>
+                </>
+              )}
             </div>
-          )}
-          <SpendingChart bars={bars} average={average} emptyText={isCurrent ? 'Nothing spent yet' : 'No spending in this period'} money={money} onSelect={openBar} />
-        </InsightsCard>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6 }}>
+              <Amount value={spent} size={44} style={{ minWidth: 0 }} />
+              <span style={{ fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)', paddingBottom: 7, flexShrink: 0 }}>spent</span>
+            </div>
+            {forecast != null && <div className="ellipsis card-sub" style={{ marginTop: 2 }}>On track for {money(forecast)}</div>}
+            {change !== 0 && (
+              <div className="row" style={{ marginTop: 2, fontSize: 15, fontWeight: 500, color: change > 0 ? 'var(--alert-red)' : 'var(--income-green)' }}>
+                <DimeIcon name="ic_sf_arrow_up" size={13} style={{ width: 11, transform: change > 0 ? undefined : 'rotate(180deg)' }} />
+                <span className="ellipsis">&nbsp;{Math.abs(change)}% {change > 0 ? 'more' : 'less'} than {previousName}</span>
+              </div>
+            )}
+            <SpendingChart bars={bars} average={average} emptyText={isCurrent ? 'Nothing spent yet' : 'No spending in this period'} money={money} onSelect={openBar} />
+          </InsightsCard>
+        </div>
 
         {(income > 0 || spent > 0) && cashPoints.some((p) => p.income > 0) && (
           <InsightsCard>
@@ -287,37 +345,6 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
             <div style={{ padding: '0 6px' }}>{recurring.slice(0, 3).map(({ tx, next }) => <TxRow key={tx.id} tx={tx} subtitle={dueText(next, today)} onEdit={onEdit} />)}</div>
           </InsightsCard>
         )}
-      </div>
-
-      <div className="insights-bar">
-        <div>
-          <button type="button" aria-label="Time frame" className="dime-glass insights-pill pressable" style={{ width: 44, justifyContent: 'center' }} onClick={() => setMenu(true)}>
-            <DimeIcon name="ic_sf_calendar" size={20} />
-          </button>
-          {menu && (
-            <GlassPopoverMenu align="start" above onDismiss={() => setMenu(false)}>
-              {FRAMES.map(([f, label]) => (
-                <GlassPopoverRow
-                  key={f}
-                  title={label}
-                  selected={f === frame}
-                  onClick={() => {
-                    setMenu(false);
-                    if (f === 'CUSTOM') return setCalendar('RANGE');
-                    setFrame(f);
-                    setOffset(0);
-                    setSelectedPeriod(f);
-                  }}
-                />
-              ))}
-            </GlassPopoverMenu>
-          )}
-        </div>
-        <div className="dime-glass insights-pill">
-          <button type="button" aria-label="Previous" className="insights-step" disabled={custom} onClick={() => setOffset((o) => o - 1)}><DimeIcon name="ic_sf_chevron_left" size={14} /></button>
-          <button type="button" className="ellipsis" style={{ minWidth: 150, padding: '8px 4px', fontSize: 17, fontWeight: 600, fontFeatureSettings: '"tnum"' }} onClick={() => setCalendar(range && range[0] !== range[1] ? 'RANGE' : 'DAY')}>{title}</button>
-          <button type="button" aria-label="Next" className="insights-step" disabled={custom} onClick={() => setOffset((o) => o + 1)}><DimeIcon name="ic_sf_chevron_right" size={14} /></button>
-        </div>
       </div>
 
       {calendar && (

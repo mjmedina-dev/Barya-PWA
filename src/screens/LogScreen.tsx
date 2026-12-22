@@ -149,7 +149,6 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
   const edit = (t: Transaction) => onEdit(transactionsById.get(t.id) ?? t);
 
   const hero = splitCurrency(mode === 'TOTAL_SPENT' ? expense : mode === 'TOTAL_INCOME' ? income : income - expense, currency, mode === 'NET_TOTAL');
-  const heroLength = hero.prefix.length + hero.digits.length;
   const setMode = (next: typeof mode) => updateSettings((s) => ({ ...s, logSummaryMode: next }));
   const showUpcoming = !searching && filter === 'ALL' && settings.showUpcomingLogs && upcoming.length > 0;
 
@@ -169,7 +168,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
                 className="dime-bare-input"
                 style={{ flex: 1, fontSize: 17, fontWeight: 400, height: 42 }}
                 placeholder="Search"
-                aria-label="Search logs"
+                aria-label="Search"
                 enterKeyHint="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
@@ -243,7 +242,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
       </div>
 
       {transactions.length === 0 && transfers.length === 0 && !searching ? (
-        centered(<DimeEmptyState icon="ic_sf_tray" title="No logs yet" />)
+        centered(<DimeEmptyState icon="ic_sf_tray" title="No transactions yet" />)
       ) : searching && !q ? (
         centered(<DimeEmptyState icon="ic_search" title="Search by note, category, amount or date" />)
       ) : (
@@ -252,14 +251,17 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
             <div style={{ minHeight: 225, paddingBottom: 20, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
               <div className="row" style={{ gap: 8 }}>
                 <div>
-                  <button
-                    type="button"
-                    disabled={!settings.incomeTracking}
-                    onClick={() => setMenu('mode')}
-                    style={{ padding: 4, borderRadius: 999, fontSize: 20, fontWeight: 500, color: 'var(--subtitle-text)' }}
-                  >
-                    {SUMMARY_MODES.find((m) => m.key === mode)!.heading}
-                  </button>
+                  {/* A button like the period beside it; without income there's nothing to switch to. */}
+                  {settings.incomeTracking ? (
+                    <GlassCapsuleButton
+                      title={SUMMARY_MODES.find((m) => m.key === mode)!.heading}
+                      trailingIcon="ic_sf_chevron_up_chevron_down"
+                      fontSize={20}
+                      onClick={() => setMenu('mode')}
+                    />
+                  ) : (
+                    <span style={{ fontSize: 20, fontWeight: 500, color: 'var(--subtitle-text)' }}>{SUMMARY_MODES.find((m) => m.key === mode)!.heading}</span>
+                  )}
                   {menu === 'mode' && (
                     <GlassPopoverMenu onDismiss={() => setMenu(null)}>
                       {SUMMARY_MODES.map((m) => (
@@ -287,9 +289,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
               <DimeDualAmountText
                 prefix={hero.prefix}
                 digits={hero.digits}
-                fontSize={heroLength <= 8 ? 65 : heroLength <= 10 ? 54 : heroLength <= 13 ? 42 : 32}
-                fontWeight={400}
-                style={{ lineHeight: 1.2 }}
+                fontSize={65}
                 onClick={() => settings.incomeTracking && setMode(mode === 'TOTAL_SPENT' ? 'NET_TOTAL' : mode === 'NET_TOTAL' ? 'TOTAL_INCOME' : 'TOTAL_SPENT')}
               />
               {mode === 'NET_TOTAL' && (income > 0 || expense > 0) && (

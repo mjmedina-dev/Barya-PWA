@@ -90,7 +90,7 @@ const GoalCard: React.FC<{ goal: Goal; onClick: () => void; onAdd: () => void; o
         </div>
         <span style={{ fontSize: 17, fontWeight: 600, color: 'var(--subtitle-text)' }}>{Math.floor(progress * 100 + 1e-9)}%</span>
       </div>
-      <DimeDualAmountText {...splitCurrency(goal.savedAmount, currency)} fontSize={28} fontWeight={600} style={{ marginTop: 16, lineHeight: 1.25 }} />
+      <DimeDualAmountText {...splitCurrency(goal.savedAmount, currency)} fontSize={28} fontWeight={600} style={{ marginTop: 16 }} />
       <div className="ellipsis card-sub" style={{ margin: '2px 0 12px' }}>saved of {formatCurrency(goal.targetAmount, currency)}</div>
       <DimeBudgetMeter progressRatio={progress} fillColor={argbToCss(goal.colorHex)} />
       {(!reached || goal.savedAmount > 0.005) && (

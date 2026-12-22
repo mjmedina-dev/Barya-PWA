@@ -25,24 +25,64 @@ export interface CurrencyOption {
   defaultDecimals: number;
 }
 
+// Model.kt CurrencyOption: its own sign, else its code before the amount.
 const CURRENCY_SYMBOLS: Record<string, string> = {
   PHP: '₱', USD: '$', EUR: '€', GBP: '£', JPY: '¥', KRW: '₩', SGD: 'S$',
   AUD: 'A$', CAD: 'C$', NZD: 'NZ$', HKD: 'HK$', TWD: 'NT$', BRL: 'R$',
   MXN: 'MX$', CNY: 'CN¥', INR: '₹', IDR: 'Rp', MYR: 'RM', THB: '฿', VND: '₫',
-  ILS: '₪', NGN: '₦', UAH: '₴', TRY: '₺', RUB: '₽', PLN: 'zł', CZK: 'Kč',
-  HUF: 'Ft', ZAR: 'R', CHF: 'CHF ', SEK: 'kr', NOK: 'kr', DKK: 'kr', AED: 'AED ', SAR: 'SAR '
+  ILS: '₪', NGN: '₦', UAH: '₴', TRY: '₺', RUB: '₽', KZT: '₸', GEL: '₾',
+  AZN: '₼', BDT: '৳', PLN: 'zł', CZK: 'Kč', HUF: 'Ft', ZAR: 'R', CRC: '₡',
+  PYG: '₲', GHS: 'GH₵', MNT: '₮', LAK: '₭', KHR: '៛', PEN: 'S/'
 };
 
-const ZERO_DEC_CURRENCIES = new Set(['JPY', 'KRW', 'VND', 'IDR', 'CLP', 'PYG', 'UGX', 'RWF', 'ISK', 'HUF']);
+/** Currencies whose amounts have no cents (Java's default fraction digits, as Android uses them). */
+const ZERO_DEC_CURRENCIES = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
 
+/** Dime's currencies, in its order, with the names Android shows (Java, Locale.US). */
 const CURRENCY_NAMES: Record<string, string> = {
-  PHP: 'Philippine Peso', USD: 'US Dollar', EUR: 'Euro', GBP: 'British Pound',
-  JPY: 'Japanese Yen', SGD: 'Singapore Dollar', AUD: 'Australian Dollar', KRW: 'South Korean Won',
-  CAD: 'Canadian Dollar', NZD: 'New Zealand Dollar', HKD: 'Hong Kong Dollar', TWD: 'New Taiwan Dollar',
-  CNY: 'Chinese Yuan', INR: 'Indian Rupee', IDR: 'Indonesian Rupiah', MYR: 'Malaysian Ringgit',
-  THB: 'Thai Baht', VND: 'Vietnamese Dong', CHF: 'Swiss Franc', BRL: 'Brazilian Real',
-  MXN: 'Mexican Peso', AED: 'UAE Dirham', SAR: 'Saudi Riyal', TRY: 'Turkish Lira',
-  PLN: 'Polish Zloty', SEK: 'Swedish Krona', NOK: 'Norwegian Krone', ZAR: 'South African Rand'
+  AED: 'United Arab Emirates Dirham', AFN: 'Afghan Afghani', ALL: 'Albanian Lek', AMD: 'Armenian Dram',
+  ANG: 'Netherlands Antillean Guilder', AOA: 'Angolan Kwanza', ARS: 'Argentine Peso', AUD: 'Australian Dollar',
+  AWG: 'Aruban Florin', AZN: 'Azerbaijani Manat', BAM: 'Bosnia-Herzegovina Convertible Mark', BBD: 'Barbadian Dollar',
+  BDT: 'Bangladeshi Taka', BGN: 'Bulgarian Lev', BHD: 'Bahraini Dinar', BIF: 'Burundian Franc',
+  BMD: 'Bermudan Dollar', BND: 'Brunei Dollar', BOB: 'Bolivian Boliviano', BOV: 'Bolivian Mvdol',
+  BRL: 'Brazilian Real', BSD: 'Bahamian Dollar', BTN: 'Bhutanese Ngultrum', BWP: 'Botswanan Pula',
+  BYN: 'Belarusian Ruble', BZD: 'Belize Dollar', CAD: 'Canadian Dollar', CDF: 'Congolese Franc',
+  CHE: 'WIR Euro', CHF: 'Swiss Franc', CHW: 'WIR Franc', CLF: 'Chilean Unit of Account (UF)',
+  CLP: 'Chilean Peso', CNY: 'Chinese Yuan', COP: 'Colombian Peso', COU: 'Colombian Real Value Unit',
+  CRC: 'Costa Rican Colón', CUC: 'Cuban Convertible Peso', CUP: 'Cuban Peso', CVE: 'Cape Verdean Escudo',
+  CZK: 'Czech Koruna', DJF: 'Djiboutian Franc', DKK: 'Danish Krone', DOP: 'Dominican Peso',
+  DZD: 'Algerian Dinar', EGP: 'Egyptian Pound', ERN: 'Eritrean Nakfa', ETB: 'Ethiopian Birr',
+  EUR: 'Euro', FJD: 'Fijian Dollar', FKP: 'Falkland Islands Pound', GBP: 'British Pound',
+  GEL: 'Georgian Lari', GHS: 'Ghanaian Cedi', GIP: 'Gibraltar Pound', GMD: 'Gambian Dalasi',
+  GNF: 'Guinean Franc', GTQ: 'Guatemalan Quetzal', GYD: 'Guyanaese Dollar', HKD: 'Hong Kong Dollar',
+  HNL: 'Honduran Lempira', HRK: 'Croatian Kuna', HTG: 'Haitian Gourde', HUF: 'Hungarian Forint',
+  IDR: 'Indonesian Rupiah', ILS: 'Israeli New Shekel', INR: 'Indian Rupee', IQD: 'Iraqi Dinar',
+  IRR: 'Iranian Rial', ISK: 'Icelandic Króna', JMD: 'Jamaican Dollar', JOD: 'Jordanian Dinar',
+  JPY: 'Japanese Yen', KES: 'Kenyan Shilling', KGS: 'Kyrgystani Som', KHR: 'Cambodian Riel',
+  KMF: 'Comorian Franc', KPW: 'North Korean Won', KRW: 'South Korean Won', KWD: 'Kuwaiti Dinar',
+  KYD: 'Cayman Islands Dollar', KZT: 'Kazakhstani Tenge', LAK: 'Laotian Kip', LBP: 'Lebanese Pound',
+  LKR: 'Sri Lankan Rupee', LRD: 'Liberian Dollar', LSL: 'Lesotho Loti', LTL: 'Lithuanian Litas',
+  LVL: 'Latvian Lats', LYD: 'Libyan Dinar', MAD: 'Moroccan Dirham', MDL: 'Moldovan Leu',
+  MGA: 'Malagasy Ariary', MKD: 'Macedonian Denar', MMK: 'Myanmar Kyat', MNT: 'Mongolian Tugrik',
+  MOP: 'Macanese Pataca', MUR: 'Mauritian Rupee', MVR: 'Maldivian Rufiyaa', MWK: 'Malawian Kwacha',
+  MXN: 'Mexican Peso', MXV: 'Mexican Investment Unit', MYR: 'Malaysian Ringgit', MZN: 'Mozambican Metical',
+  NAD: 'Namibian Dollar', NGN: 'Nigerian Naira', NIO: 'Nicaraguan Córdoba', NOK: 'Norwegian Krone',
+  NPR: 'Nepalese Rupee', NZD: 'New Zealand Dollar', OMR: 'Omani Rial', PAB: 'Panamanian Balboa',
+  PEN: 'Peruvian Sol', PGK: 'Papua New Guinean Kina', PHP: 'Philippine Peso', PKR: 'Pakistani Rupee',
+  PLN: 'Polish Zloty', PYG: 'Paraguayan Guarani', QAR: 'Qatari Riyal', RON: 'Romanian Leu',
+  RSD: 'Serbian Dinar', RUB: 'Russian Ruble', RWF: 'Rwandan Franc', SAR: 'Saudi Riyal',
+  SBD: 'Solomon Islands Dollar', SCR: 'Seychellois Rupee', SDG: 'Sudanese Pound', SEK: 'Swedish Krona',
+  SGD: 'Singapore Dollar', SHP: 'St. Helena Pound', SLL: 'Sierra Leonean Leone (1964—2022)', SOS: 'Somali Shilling',
+  SRD: 'Surinamese Dollar', SSP: 'South Sudanese Pound', STD: 'São Tomé & Príncipe Dobra (1977–2017)', SYP: 'Syrian Pound',
+  SZL: 'Swazi Lilangeni', THB: 'Thai Baht', TJS: 'Tajikistani Somoni', TMT: 'Turkmenistani Manat',
+  TND: 'Tunisian Dinar', TOP: 'Tongan Paʻanga', TRY: 'Turkish Lira', TTD: 'Trinidad & Tobago Dollar',
+  TWD: 'New Taiwan Dollar', TZS: 'Tanzanian Shilling', UAH: 'Ukrainian Hryvnia', UGX: 'Ugandan Shilling',
+  USD: 'US Dollar', UYU: 'Uruguayan Peso', UZS: 'Uzbekistani Som', VND: 'Vietnamese Dong',
+  VUV: 'Vanuatu Vatu', WST: 'Samoan Tala', XAF: 'Central African CFA Franc', XAG: 'Silver',
+  XAU: 'Gold', XBA: 'European Composite Unit', XBB: 'European Monetary Unit', XCD: 'East Caribbean Dollar',
+  XDR: 'Special Drawing Rights', XFU: 'French UIC-Franc', XOF: 'West African CFA Franc', XPD: 'Palladium',
+  XPF: 'CFP Franc', XPT: 'Platinum', YER: 'Yemeni Rial', ZAR: 'South African Rand',
+  ZMW: 'Zambian Kwacha'
 };
 
 export const CURRENCIES: CurrencyOption[] = Object.keys(CURRENCY_NAMES).map((code) => ({

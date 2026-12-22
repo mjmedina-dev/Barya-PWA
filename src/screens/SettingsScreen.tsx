@@ -132,7 +132,6 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
   const hasPin = settings.passcode !== '';
   const [verified, setVerified] = useState(!hasPin);
   const [pin, setPin] = useState('');
-  const [again, setAgain] = useState('');
   const [wrong, setWrong] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -157,11 +156,11 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
       onDismiss={onDismiss}
       dismissLabel="Cancel"
       confirmLabel={verified ? (busy ? 'Saving…' : 'Save PIN') : busy ? 'Checking…' : 'Continue'}
-      confirmDisabled={pin.length !== 4 || busy || (verified && again !== pin)}
+      confirmDisabled={pin.length !== 4 || busy}
       onConfirm={() => void confirm()}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-        <span style={{ fontSize: 15, color: wrong && !verified ? 'var(--alert-red)' : undefined }}>
+        <span style={{ fontSize: 15, fontWeight: 500, color: wrong && !verified ? 'var(--alert-red)' : 'var(--subtitle-text)' }}>
           {verified
             ? 'Protect your logs, budgets, and debts when opening Barya.'
             : wrong
@@ -169,9 +168,6 @@ const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
               : 'Enter your current 4-digit PIN to change or turn off App Lock.'}
         </span>
         <PinField label={verified ? '4-Digit PIN' : 'Current 4-Digit PIN'} value={pin} onChange={(v) => { setPin(v); setWrong(false); }} />
-        {verified && <PinField label="Confirm PIN" value={again} onChange={setAgain} />}
-        {verified && again.length === 4 && again !== pin && <span role="alert" style={{ fontSize: 15, color: 'var(--alert-red)' }}>The PINs don&apos;t match.</span>}
-        {verified && <span style={{ fontSize: 15 }}>A forgotten PIN can&apos;t be recovered, so keep it somewhere safe.</span>}
         {verified && hasPin && (
           <button
             type="button"

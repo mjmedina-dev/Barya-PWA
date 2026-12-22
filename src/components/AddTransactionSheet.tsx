@@ -287,7 +287,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
           fontWeight={700}
           maxLines={hasOperator ? 2 : 1}
           digitColor={hasInput ? 'var(--primary-text)' : 'color-mix(in srgb, var(--primary-text) 30%, transparent)'}
-          style={{ lineHeight: 1.2, textAlign: 'center', minWidth: 0 }}
+          style={{ textAlign: 'center', minWidth: 0 }}
         />
         {!shifting && expression ? (
           <DimeGlassCircleButton icon="ic_sf_delete_left_fill" label="Delete last digit" repeatOnHold style={{ marginLeft: 12 }} onClick={backspace} />
@@ -524,8 +524,18 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
         />
       )}
       {dialog === 'category' && (
-        <DimeAlertDialog title="Choose Category" onDismiss={() => setDialog(null)} dismissLabel="Close" confirmLabel="+ New Category" onConfirm={() => setDialog('newCategory')}>
+        <DimeAlertDialog title="Choose Category" onDismiss={() => setDialog(null)} confirmLabel="Close" onConfirm={() => setDialog(null)}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {/* New Category comes first, in the dark chip (AddTransactionSheet.kt). */}
+            <button
+              type="button"
+              className="row"
+              onClick={() => setDialog('newCategory')}
+              style={{ borderRadius: 14, padding: '12px 16px', gap: 8, fontSize: 17, fontWeight: 500, color: 'var(--light-icon)', background: 'var(--dark-bg)' }}
+            >
+              <DimeIcon name="ic_sf_plus" size={14} />
+              New Category
+            </button>
             {choices.map((c) => {
               const active = c.id === category?.id;
               return (

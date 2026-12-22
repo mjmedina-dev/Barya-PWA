@@ -82,7 +82,7 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
               onSelect={(s) => { setSection(s); window.scrollTo(0, 0); }}
             />
           </div>
-          <button type="button" className="dime-glass-capsule pressable" aria-label={NEW_LABEL[section]} onClick={add} style={{ height: 44, padding: '0 16px 0 14px', gap: 6, flexShrink: 0 }}>
+          <button type="button" className="dime-glass-capsule pressable" aria-label={NEW_LABEL[section]} onClick={add} style={{ height: 44, padding: '0 16px 0 14px', gap: 6, flexShrink: 0, boxShadow: 'inset 0 0 0 0.5px var(--glass-border)' }}>
             <DimeIcon name="ic_sf_plus" size={15} />
             <span style={{ fontSize: 15, fontWeight: 600, whiteSpace: 'nowrap' }}>New</span>
           </button>

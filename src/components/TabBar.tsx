@@ -34,12 +34,12 @@ export const TabBar: React.FC<{
   return (
     <nav className="dime-tabbar" aria-label="Main">
       <div className="dime-tabbar-inner">
-        <TabButton icon="tab_log" label="Log" selected={tab === 'LOG'} onClick={() => onSelect('LOG')} />
-        <TabButton icon="tab_insights" label="Insights" selected={tab === 'INSIGHTS'} onClick={() => onSelect('INSIGHTS')} />
+        <TabButton icon="tab_log" label="Log tab" selected={tab === 'LOG'} onClick={() => onSelect('LOG')} />
+        <TabButton icon="tab_insights" label="Insights tab" selected={tab === 'INSIGHTS'} onClick={() => onSelect('INSIGHTS')} />
         <button
           type="button"
           className="dime-tab-add-hit"
-          aria-label="Add transaction"
+          aria-label="Add New Transaction"
           onPointerDown={() => {
             longPressed.current = false;
             if (!incomeTracking) return;
@@ -71,8 +71,8 @@ export const TabBar: React.FC<{
             </GlassPopoverMenu>
           )}
         </button>
-        <TabButton icon="tab_budget" label="Plan" selected={tab === 'PLAN'} onClick={() => onSelect('PLAN')} />
-        <TabButton icon="tab_settings" label="Settings" selected={tab === 'SETTINGS'} onClick={() => onSelect('SETTINGS')} />
+        <TabButton icon="tab_budget" label="Plan tab" selected={tab === 'PLAN'} onClick={() => onSelect('PLAN')} />
+        <TabButton icon="tab_settings" label="Settings tab" selected={tab === 'SETTINGS'} onClick={() => onSelect('SETTINGS')} />
       </div>
     </nav>
   );

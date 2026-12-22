@@ -50,6 +50,8 @@
 /* The four themes, 1:1 with Theme.kt (and the glass, sheet and menu blends Glass.kt, Sheet.kt and GlassPopoverMenu.kt make of them). */
 :root,
 [data-theme='light'] {
+  /* The budget meter's pace arrow is ringed in black or white, whichever stands out from the text colour. */
+  --meter-tick-shadow: #ffffff;
   --is-dark: 0;
   --primary-bg: #e6e7ec;
   --secondary-bg: #d9dae0;
@@ -87,6 +89,8 @@
 }
 
 [data-theme='dark'] {
+  /* The budget meter's pace arrow is ringed in black or white, whichever stands out from the text colour. */
+  --meter-tick-shadow: #000000;
   --is-dark: 1;
   --primary-bg: #000000;
   --secondary-bg: #2c2c2e;
@@ -124,6 +128,8 @@
 }
 
 [data-theme='pink'] {
+  /* The budget meter's pace arrow is ringed in black or white, whichever stands out from the text colour. */
+  --meter-tick-shadow: #ffffff;
   --is-dark: 0;
   --primary-bg: #fcf5ee;
   --secondary-bg: #ffe3df;
@@ -161,6 +167,8 @@
 }
 
 [data-theme='coastal'] {
+  /* The budget meter's pace arrow is ringed in black or white, whichever stands out from the text colour. */
+  --meter-tick-shadow: #ffffff;
   --is-dark: 0;
   --primary-bg: #eae0cf;
   --secondary-bg: #d5e1e6;
@@ -199,7 +207,10 @@
 
 /* Settings Icon Badge Palette (Theme.kt) */
 :root {
-  --tab-clearance: calc(141px + env(safe-area-inset-bottom, 0px));
+  /* DimeStyle.kt tabBarBottomPadding: the gesture bar (15 with none) and 4 more, from the screen's bottom edge. */
+  --tab-bar-pad: calc(max(15px, env(safe-area-inset-bottom, 0px)) + 4px);
+  /* tabBarClearance: the bar's 30 + 15 + 38 + 15, its bottom padding, and 24 more. */
+  --tab-clearance: calc(122px + var(--tab-bar-pad));
   --badge-blue: #279af4;
   --badge-orange: #fe724e;
   --badge-mint: #6fd298;
@@ -309,7 +320,8 @@ button {
 /* Modifier.glass(shape) -> glassTint + 0.5px border primaryText@20% */
 .dime-glass {
   background: var(--glass-tint);
-  border: 0.5px solid var(--glass-border);
+  /* drawn inside the shape, as Compose draws it, so it adds nothing to the size */
+  box-shadow: inset 0 0 0 0.5px var(--glass-border);
 }
 
 /* DimeGlassCircleButton / GlassIconButton (44dp) */
@@ -318,7 +330,8 @@ button {
   height: 44px;
   border-radius: 999px;
   background: var(--glass-tint);
-  border: 0.5px solid var(--glass-border);
+  /* drawn inside the shape, as Compose draws it, so it adds nothing to the size */
+  box-shadow: inset 0 0 0 0.5px var(--glass-border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -351,7 +364,8 @@ button {
   display: inline-flex;
   align-items: center;
   background: var(--glass-tint);
-  border: 0.5px solid var(--glass-border);
+  /* drawn inside the shape, as Compose draws it, so it adds nothing to the size */
+  box-shadow: inset 0 0 0 0.5px var(--glass-border);
   border-radius: 999px;
   padding: 4px;
   max-width: 100%;
@@ -548,7 +562,7 @@ button {
     color-mix(in srgb, var(--primary-bg) 85%, transparent) 45%,
     var(--primary-bg) 100%
   );
-  padding: 30px 15px calc(19px + env(safe-area-inset-bottom, 0px));
+  padding: 30px 15px var(--tab-bar-pad);
   display: flex;
   align-items: center;
   gap: 4px;
@@ -686,7 +700,8 @@ button {
 }
 .dime-btn.glass {
   background: var(--glass-tint);
-  border: 0.5px solid var(--glass-border);
+  /* drawn inside the shape, as Compose draws it, so it adds nothing to the size */
+  box-shadow: inset 0 0 0 0.5px var(--glass-border);
   color: var(--primary-text);
 }
 .dime-btn.destructive {
@@ -705,7 +720,8 @@ button {
   font-size: 17px;
   font-weight: 500;
   background: var(--glass-tint);
-  border: 0.5px solid var(--glass-border);
+  /* drawn inside the shape, as Compose draws it, so it adds nothing to the size */
+  box-shadow: inset 0 0 0 0.5px var(--glass-border);
   color: var(--primary-text);
   white-space: nowrap;
   flex-shrink: 0;
@@ -716,7 +732,7 @@ button {
 }
 .dime-choice-pill.selected {
   background: var(--dark-bg);
-  border-color: transparent;
+  box-shadow: none;
   color: var(--light-icon);
 }
 
@@ -834,26 +850,54 @@ button {
   display: none;
 }
 
-/* Toast / Snackbar */
+/* Toast / Snackbar: Material 3's own Snackbar, as MainActivity.kt's SnackbarHost shows it (12 from the edges, 76 above the
+   navigation bar), in Material's inverse colours, Barya's 8 corners and its bodyMedium / labelLarge type. */
 .dime-snackbar {
+  --snack-bg: #322f35;
+  --snack-text: #f5eff7;
+  --snack-action: #d0bcff;
   position: fixed;
-  left: 16px;
-  right: 16px;
-  max-width: 448px;
+  left: 12px;
+  right: 12px;
+  max-width: 600px;
   margin: 0 auto;
-  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(88px + env(safe-area-inset-bottom, 0px));
   z-index: 95;
-  background: var(--dark-bg);
-  color: var(--light-icon);
-  padding: 14px 18px;
-  border-radius: 16px;
-  font-size: 15px;
+  min-height: 48px;
+  background: var(--snack-bg);
+  color: var(--snack-text);
+  padding: 0 8px 0 16px;
+  border-radius: 8px;
+  font-size: 14px;
   font-weight: 500;
+  line-height: 19px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.12);
+  animation: snackIn 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.dime-snackbar > span {
+  padding: 14px 0;
+}
+.dime-snackbar > button {
+  min-height: 40px;
+  padding: 0 12px;
+  margin-left: 8px;
+  border-radius: 20px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--snack-action);
+  flex-shrink: 0;
+}
+[data-theme='dark'] .dime-snackbar {
+  --snack-bg: #e6e0e9;
+  --snack-text: #322f35;
+  --snack-action: #6750a4;
+}
+@keyframes snackIn {
+  from { opacity: 0; transform: scale(0.8); }
 }
 
 /* Tab change: fade in from 98.5% (MainActivity.kt) */
@@ -868,13 +912,14 @@ button {
 /* Add sheet: full height, opaque, rounded at the top only */
 .dime-full-sheet {
   position: absolute;
-  top: calc(10px + env(safe-area-inset-top, 0px));
+  /* As Android's ModalBottomSheet: the sheet reaches the top, and its content starts 16 below the status bar. */
+  top: 0;
   bottom: 0;
   width: 100%;
   max-width: 760px;
   background: var(--primary-bg);
   border-radius: 38px 38px 0 0;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -957,7 +1002,8 @@ input:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 4px 16px var(--tab-clearance);
+  /* LocalHeaderInset: the header's own 10 of fade below it (HeaderFade.kt). */
+  padding: 10px 16px var(--tab-clearance);
 }
 .form-stack {
   display: flex;
@@ -978,43 +1024,17 @@ input:focus-visible {
   pointer-events: auto;
 }
 
-.insights-bar {
-  position: fixed;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(var(--tab-clearance) - 12px);
-  z-index: 20;
-  width: 100%;
-  max-width: 480px;
-  padding: 0 16px;
-  display: flex;
-  justify-content: center;
-  gap: 8px;
-  pointer-events: none;
-}
-.insights-bar > * {
-  pointer-events: auto;
-  min-width: 0;
-}
-.insights-pill {
-  height: 44px;
-  padding: 4px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  background-color: var(--primary-bg);
-  color: var(--primary-text);
-}
-.insights-step {
+/* InsightsScreen.kt Chevron: a 44 circle in the glass tint, no outline. */
+.insights-chevron {
   width: 44px;
   height: 44px;
   flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--glass-tint);
+  color: var(--primary-text);
   display: flex;
   align-items: center;
   justify-content: center;
-}
-.insights-step:disabled {
-  opacity: 0.3;
 }
 .chart-bar {
   transform-origin: bottom;

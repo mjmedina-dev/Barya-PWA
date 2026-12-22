@@ -81,7 +81,7 @@ export const AccountsCard: React.FC<{ onOpen: () => void; onNewAccount: () => vo
           <div className="row" style={{ gap: 4, fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}>
             Accounts <DimeIcon name="ic_sf_chevron_right" size={10} style={{ width: 6 }} />
           </div>
-          <DimeDualAmountText {...total} fontSize={28} fontWeight={600} style={{ lineHeight: 1.25 }} />
+          <DimeDualAmountText {...total} fontSize={28} fontWeight={600}  />
           {parts.length > 0 && (
             <div className="ellipsis" style={{ fontSize: 14, fontWeight: 500, color: 'var(--subtitle-text)' }}>{parts.join(' · ')}</div>
           )}
@@ -188,7 +188,7 @@ export const AccountsSheet: React.FC<{ onDismiss: () => void; onEdit: (a: Accoun
         <div style={{ marginTop: 16, maxHeight: '65dvh', overflowY: 'auto', overscrollBehavior: 'contain', display: 'flex', flexDirection: 'column', gap: 20 }}>
           <div style={{ padding: '0 4px', display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}>Total Balance</div>
-            <DimeDualAmountText {...splitCurrency(accountsTotal, currency)} fontSize={34} fontWeight={600} style={{ lineHeight: 1.25 }} />
+            <DimeDualAmountText {...splitCurrency(accountsTotal, currency)} fontSize={34} fontWeight={600}  />
           </div>
           {parts.length > 0 && (
             <div style={{ ...card, padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 6 }}>

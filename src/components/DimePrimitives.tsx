@@ -123,13 +123,44 @@ export function GlassSegmentedPicker<T extends string>({
             style={{ padding: `0 ${segmentPadding}px` }}
             onClick={() => onSelect(val)}
           >
-            {label}
+            <SegmentLabel text={label} />
           </button>
         );
       })}
     </div>
   );
 }
+
+/**
+ * A segment's title, sized as Compose's TextAutoSize.StepBased(13.6–17 sp, step 0.5) sizes it on Android: its search
+ * stops short of 17 and settles on 16.1 when the title fits, and goes down the same steps when it doesn't.
+ */
+const SEGMENT_SIZES = [16.1, 15.6, 15.1, 14.6, 14.1, 13.6];
+const SegmentLabel: React.FC<{ text: string }> = ({ text }) => {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [size, setSize] = useState(SEGMENT_SIZES[0]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const box = el?.parentElement;
+    if (!el || !box) return;
+    const fit = () => {
+      const cs = getComputedStyle(box);
+      const room = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      let next = SEGMENT_SIZES[SEGMENT_SIZES.length - 1];
+      for (const candidate of SEGMENT_SIZES) {
+        el.style.fontSize = `${candidate}px`;
+        if (el.scrollWidth <= room + 0.5) { next = candidate; break; }
+      }
+      el.style.fontSize = `${next}px`;
+      setSize(next);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, [text]);
+  return <span ref={ref} className="ellipsis" style={{ fontSize: size, minWidth: 0 }}>{text}</span>;
+};
 
 // ---- Overlays ----
 
@@ -475,17 +506,38 @@ export const DimeDualAmountText: React.FC<{
   style,
   onClick
 }) => {
+  // A long amount shrinks, half a point at a time down to 10, until all of it fits; it's never cut short
+  // (CommonComponents.kt: TextAutoSize.StepBased).
+  const text = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = text.current;
+    if (!el) return;
+    const fit = () => {
+      let size = fontSize;
+      el.style.fontSize = `${size}px`;
+      while (size > 10 && (el.scrollWidth > el.clientWidth + 0.5 || el.scrollHeight > el.clientHeight + 1)) {
+        size -= 0.5;
+        el.style.fontSize = `${size}px`;
+      }
+    };
+    fit();
+    const watch = new ResizeObserver(fit);
+    if (el.parentElement) watch.observe(el.parentElement);
+    return () => watch.disconnect();
+  }, [prefix, digits, fontSize, maxLines]);
   const inner = (
     <span
-      className="tnum"
+      ref={text}
       style={{
         fontSize,
         fontWeight,
-        lineHeight: 1.08,
+        // The font's own line height, as Compose uses it; aligned to the top so no room is left below it for descenders.
+        lineHeight: 'normal',
+        verticalAlign: 'top',
         overflow: 'hidden',
         maxWidth: '100%',
         ...(maxLines === 1
-          ? { whiteSpace: 'nowrap', textOverflow: 'ellipsis', display: 'inline-block' }
+          ? { whiteSpace: 'nowrap', textOverflow: 'clip', display: 'inline-block' }
           : { whiteSpace: 'normal', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical' }),
         ...style
       }}
@@ -513,10 +565,14 @@ export const DimeBudgetMeter: React.FC<{
   height?: number;
 }> = ({ progressRatio, fillColor, elapsedRatio, height = 14 }) => {
   const clamped = Math.max(0, Math.min(1, progressRatio));
-  const notchPct = elapsedRatio != null ? Math.max(3, Math.min(97, elapsedRatio * 100)) : null;
 
+  // The pace arrow hangs over the bar's top edge from 3 above it, as wide as the bar is tall (at least 10), so the meter
+  // is never taller than its bar (CommonComponents.kt DimeBudgetMeter).
+  const w = Math.max(10, height);
+  const tip = w * 0.46;
+  const arrow = `M0 0 L${w} 0 L${w / 2} ${tip} Z`;
   return (
-    <div style={{ position: 'relative', width: '100%', paddingTop: notchPct != null ? 3 : 0 }}>
+    <div style={{ position: 'relative', width: '100%' }}>
       <div
         style={{
           width: '100%',
@@ -541,21 +597,26 @@ export const DimeBudgetMeter: React.FC<{
         )}
       </div>
 
-      {notchPct != null && (
+      {elapsedRatio != null && (
         <svg
-          width="16"
-          height="10"
-          viewBox="0 0 16 10"
+          width={w}
+          height={tip}
+          viewBox={`0 0 ${w} ${tip}`}
+          overflow="visible"
+          aria-hidden
           style={{
             position: 'absolute',
-            top: 0,
-            left: `${notchPct}%`,
+            top: -3,
+            left: `clamp(${height / 2}px, ${Math.max(0, Math.min(1, elapsedRatio)) * 100}%, calc(100% - ${height / 2}px))`,
             transform: 'translateX(-50%)',
-            pointerEvents: 'none',
-            filter: 'drop-shadow(0 0 2px var(--primary-bg))'
+            pointerEvents: 'none'
           }}
         >
-          <path d="M1 1 L15 1 L8 8.2 Z" fill="var(--primary-text)" stroke="var(--primary-text)" strokeWidth="1.3" strokeLinejoin="round" />
+          {/* A soft shadow, so the arrow still shows over a bar of its own colour. */}
+          {([[7, 0.18], [5, 0.28], [3, 0.45]] as const).map(([width, alpha]) => (
+            <path key={width} d={arrow} fill="none" stroke="var(--meter-tick-shadow)" strokeOpacity={alpha} strokeWidth={width} strokeLinejoin="round" />
+          ))}
+          <path d={arrow} fill="var(--primary-text)" stroke="var(--primary-text)" strokeWidth={1.3} strokeLinejoin="round" />
         </svg>
       )}
     </div>
@@ -843,7 +904,7 @@ export const DimeNumberPad: React.FC<{
   // As Delete it repeats while held; as "." it types once.
   const deleteKey = useHoldToRepeat(() => tap(onBackspace), useBackspaceSlot);
 
-  const pad = keysHeight != null ? `${keysHeight}px` : 'min(400px, 40dvh - 15px)';
+  const pad = keysHeight != null ? `${keysHeight}px` : 'min(400px, var(--screen-h, 100dvh) / 2.5 - 15px)';
   const keyStyle: React.CSSProperties = {
     height: `calc(${pad} * 0.22)`,
     borderRadius: `calc(${pad} * 0.088)`,
@@ -1685,3 +1746,43 @@ export const MonthDayGrid: React.FC<{
     })}
   </div>
 );
+
+// ---- TitleMenu (TitleMenu.kt): a page's title that is also its menu, a chevron beside it ----
+
+export function TitleMenu<T extends string>({
+  page,
+  title,
+  selection,
+  options,
+  onSelect
+}: {
+  page: string;
+  title: string;
+  selection: T;
+  options: [T, string][];
+  onSelect: (value: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ position: 'relative', minWidth: 0 }}>
+      <button
+        type="button"
+        aria-label={`${page}, ${title}`}
+        aria-haspopup="menu"
+        className="row"
+        onClick={() => setOpen(true)}
+        style={{ height: 44, gap: 8, color: 'var(--primary-text)', maxWidth: '100%' }}
+      >
+        <span role="heading" aria-level={1} className="ellipsis" style={{ fontSize: 28, fontWeight: 600 }}>{title}</span>
+        <DimeIcon name="ic_sf_chevron_down" size={16} />
+      </button>
+      {open && (
+        <GlassPopoverMenu align="start" onDismiss={() => setOpen(false)}>
+          {options.map(([value, label]) => (
+            <GlassPopoverRow key={value} title={label} selected={value === selection} onClick={() => { setOpen(false); onSelect(value); }} />
+          ))}
+        </GlassPopoverMenu>
+      )}
+    </div>
+  );
+}

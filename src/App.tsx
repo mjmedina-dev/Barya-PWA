@@ -149,7 +149,7 @@ const BaryaAppInner: React.FC = () => {
         <div className="dime-snackbar" role="status">
           <span>{toast.message}</span>
           {toast.undo && (
-            <button type="button" style={{ fontWeight: 700, padding: '6px 4px' }} onClick={() => { toast.undo?.(); clearToast(); }}>
+            <button type="button" onClick={() => { toast.undo?.(); clearToast(); }}>
               Undo
             </button>
           )}

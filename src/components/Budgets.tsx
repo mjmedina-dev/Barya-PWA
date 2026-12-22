@@ -50,7 +50,7 @@ export const OverallBudgetCard: React.FC<{ status: BudgetStatus; onClick: () => 
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, margin: '6px 0 12px' }}>
-        <DimeDualAmountText {...splitCurrency(Math.abs(status.remaining), currency)} fontSize={34} fontWeight={600} digitColor={over ? 'var(--budget-red)' : undefined} style={{ lineHeight: 1.25 }} />
+        <DimeDualAmountText {...splitCurrency(Math.abs(status.remaining), currency)} fontSize={34} fontWeight={600} digitColor={over ? 'var(--budget-red)' : undefined}  />
         <span style={{ fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)' }}>{over ? 'over' : 'left'}</span>
       </div>
       <DimeBudgetMeter progressRatio={status.progressRatio} fillColor={over ? 'var(--budget-red)' : 'var(--dark-bg)'} elapsedRatio={status.elapsedPeriodRatio} />
@@ -72,7 +72,7 @@ export const BudgetTile: React.FC<{ status: BudgetStatus; onClick: () => void }>
         <span className="ellipsis" style={{ flex: 1, fontWeight: 600 }}>{name}</span>
         {over && <OverBadge />}
       </div>
-      <DimeDualAmountText {...splitCurrency(Math.abs(status.remaining), currency)} fontSize={28} fontWeight={600} digitColor={over ? 'var(--budget-red)' : undefined} style={{ marginTop: 12, lineHeight: 1.25 }} />
+      <DimeDualAmountText {...splitCurrency(Math.abs(status.remaining), currency)} fontSize={28} fontWeight={600} digitColor={over ? 'var(--budget-red)' : undefined} style={{ marginTop: 12 }} />
       <div className="ellipsis card-sub" style={{ margin: '2px 0 12px' }}>{status.notStarted ? `starts ${shortDate(status.cycleStart)}` : `${over ? 'over' : 'left of'} ${limit}`}</div>
       <DimeBudgetMeter progressRatio={status.progressRatio} fillColor={over ? 'var(--budget-red)' : argbToCss(status.category?.colorHex ?? CATEGORY_COLORS[0])} elapsedRatio={status.elapsedPeriodRatio} />
     </InsightsCard>
