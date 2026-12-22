@@ -18,29 +18,50 @@ const isSafari = () => !isInsideApp() && !/CriOS|FxiOS|EdgiOS|OPiOS|OPT\/|DuckDu
 /** On an iPhone or iPad, but opened in a browser rather than from the Home Screen. */
 export const canInstallOnIos = () => isIos() && !isInstalled();
 export const canInstall = () => (isIos() || isAndroid()) && !isInstalled();
-/** The website itself only asks to be installed, until someone chooses to stay in the browser. */
-export const shouldAskToInstall = () => canInstall() && !localStorage.getItem(SKIPPED_KEY);
+/** The website itself only asks to be installed: on iPhone until someone chooses to stay in the browser, on Android always. */
+export const shouldAskToInstall = () => canInstall() && (isAndroid() || !localStorage.getItem(SKIPPED_KEY));
 
-// ---- Android: the browser hands over its install dialog, sometimes a moment after the page opens ----
+// ---- Android: Barya is a real app there, so the website offers the latest APK instead of installing itself ----
 
-type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }> };
-let installPrompt: InstallPrompt | null = null;
-let installed = false;
-const listeners = new Set<() => void>();
-const changed = () => listeners.forEach((l) => l());
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+export const isAndroidPhone = () => isAndroid();
+const RELEASES = 'https://github.com/mjmedina-dev/barya/releases/latest';
+// Chrome would otherwise offer to install the website; on Android the app is the APK.
+window.addEventListener('beforeinstallprompt', (e) => { if (isAndroid()) e.preventDefault(); });
 
-window.addEventListener('beforeinstallprompt', (e) => {
-  if (!isAndroid()) return;
-  e.preventDefault();
-  installPrompt = e as InstallPrompt;
-  changed();
-});
-window.addEventListener('appinstalled', () => {
-  installPrompt = null;
-  installed = true;
-  changed();
-});
+/** The newest release's APK, looked up once; the releases page until it's known. */
+let apk: { url: string; version: string } | null = null;
+let apkLookup: Promise<void> | null = null;
+const apkListeners = new Set<() => void>();
+const subscribeApk = (l: () => void) => {
+  apkListeners.add(l);
+  apkLookup ??= fetch('https://api.github.com/repos/mjmedina-dev/barya/releases/latest')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((release: { tag_name?: string; assets?: { name: string; browser_download_url: string }[] } | null) => {
+      const file = release?.assets?.find((a) => a.name.endsWith('.apk'));
+      if (file) {
+        apk = { url: file.browser_download_url, version: release?.tag_name ?? '' };
+        apkListeners.forEach((f) => f());
+      }
+    })
+    .catch(() => undefined);
+  return () => { apkListeners.delete(l); };
+};
+
+const AndroidDownload: React.FC = () => {
+  const latest = useSyncExternalStore(subscribeApk, () => apk);
+  return (
+    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <a className="dime-btn primary" style={{ width: '100%', textDecoration: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center' }} href={latest?.url ?? RELEASES} download>
+        Download Barya for Android
+      </a>
+      <ol style={list}>
+        <Step n={1} title="Download the app" text={latest?.version ? `Barya ${latest.version}, the latest release.` : 'The latest release.'} />
+        <Step n={2} title="Open the downloaded file" text="If your phone asks, allow your browser to install unknown apps." />
+        <Step n={3} title="Tap Install" text="Then open Barya from your apps." />
+      </ol>
+    </div>
+  );
+};
 
 const pill: React.CSSProperties = {
   display: 'flex', alignItems: 'center', height: 40, borderRadius: 999, background: 'var(--glass-tint)',
@@ -109,49 +130,7 @@ const IosSteps: React.FC = () => (
     </div>
 );
 
-const AndroidInstall: React.FC = () => {
-  const prompt = useSyncExternalStore(subscribe, () => installPrompt);
-  const done = useSyncExternalStore(subscribe, () => installed);
-
-  const install = async () => {
-    if (!prompt) return;
-    // Each one works only once. If it's turned down, the steps take its place.
-    await prompt.prompt().catch(() => undefined);
-    const choice = await prompt.userChoice.catch(() => null);
-    if (choice?.outcome === 'accepted') installed = true;
-    if (installPrompt === prompt) installPrompt = null;
-    changed();
-  };
-
-  if (done) {
-    return (
-      <div role="status" style={{ width: '100%', borderRadius: 22, padding: 16, background: 'var(--settings-bg)', fontSize: 17, fontWeight: 500, color: 'var(--primary-text)', textAlign: 'center' }}>
-        Barya is being added. Open it from your Home Screen in a moment.
-      </div>
-    );
-  }
-  if (prompt) return <button type="button" className="dime-btn primary" style={{ width: '100%' }} onClick={() => void install()}>Install Barya</button>;
-  return (
-    <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {isInsideApp() && <OpenElsewhere browser="Chrome" />}
-      <ol style={list}>
-        <Step n={1} title="Open the browser's menu" text="In Chrome, tap ⋮ next to the address bar.">
-          <span style={{ ...pill, flex: 1, minWidth: 0, justifyContent: 'center', color: 'var(--subtitle-text)' }}>
-            <span className="ellipsis" style={{ padding: '0 10px' }}>{window.location.hostname}</span>
-          </span>
-          <span style={{ ...pill, ...pointedAt, width: 40, flexShrink: 0, justifyContent: 'center' }}><DimeIcon name="ic_sf_ellipsis" size={18} style={{ transform: 'rotate(90deg)' }} /></span>
-        </Step>
-        <Step n={2} title="Tap Add to Home screen" text="Some browsers call it Install app.">
-          <span style={{ ...pill, ...pointedAt, flex: 1, borderRadius: 12, padding: '0 12px' }}>Add to Home screen</span>
-        </Step>
-        <Step n={3} title="Tap Install" text="If it's already installed, you'll find Barya with your other apps." />
-        <Step n={4} title="Open Barya from its new icon" text="After opening it once online, it also works offline." />
-      </ol>
-    </div>
-  );
-};
-
-export const InstallSteps: React.FC = () => (isIos() ? <IosSteps /> : <AndroidInstall />);
+export const InstallSteps: React.FC = () => (isIos() ? <IosSteps /> : <AndroidDownload />);
 
 /** What the website shows on a phone. On iPhone, the installed app can't see what's saved here. */
 export const InstallScreen: React.FC<{ hasEntries: boolean; onSkip: () => void }> = ({ hasEntries, onSkip }) => (
@@ -163,20 +142,23 @@ export const InstallScreen: React.FC<{ hasEntries: boolean; onSkip: () => void }
     }}
   >
     <BaryaIcon size={76} style={{ flexShrink: 0 }} />
-    <h1 style={{ margin: '18px 0 0', fontSize: 28, fontWeight: 600, lineHeight: 1.2 }}>Add Barya to your Home Screen</h1>
+    <h1 style={{ margin: '18px 0 0', fontSize: 28, fontWeight: 600, lineHeight: 1.2 }}>{isIos() ? 'Add Barya to your Home Screen' : 'Get Barya for Android'}</h1>
     <p style={{ margin: 0, padding: '8px 8px 20px', fontSize: 17, color: 'var(--subtitle-text)' }}>
       {hasEntries && isIos()
         ? 'The installed app starts empty. To keep your entries, continue in the browser, tap Back Up in Settings, then restore that file in the app.'
-        : 'Install it to use it like any other app. It only takes a few taps.'}
+        : isIos()
+          ? 'Install it to use it like any other app. It only takes a few taps.'
+          : 'On Android, Barya is a full app. Download it and install it in a few taps.'}
     </p>
     <InstallSteps />
     <div style={{ flex: 1, minHeight: 12 }} />
-    <button
+    {/* On Android the app is the APK: the website isn't offered there. */}
+    {!isAndroid() && <button
       type="button"
       onClick={() => { localStorage.setItem(SKIPPED_KEY, '1'); onSkip(); }}
       style={{ minHeight: 44, padding: '0 16px', fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}
     >
       Continue in Browser
-    </button>
+    </button>}
   </div>
 );

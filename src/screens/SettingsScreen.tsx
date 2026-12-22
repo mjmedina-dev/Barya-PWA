@@ -7,7 +7,7 @@ import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, TransactionType }
 import { epochDayToIso, hashPin, todayEpochDay, verifyPin } from '../analytics';
 import { THEMES } from '../labels';
 import { clearPinFailures } from '../components/PasscodeLock';
-import { canInstall, canInstallOnIos, InstallSteps } from '../components/InstallGuide';
+import { canInstall, canInstallOnIos, InstallSteps, isAndroidPhone } from '../components/InstallGuide';
 import { APP_VERSION } from '../labels';
 import {
   CategoryEmojiTile,
@@ -360,7 +360,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
           <h1 style={{ margin: 0, minHeight: 44, fontSize: 28, fontWeight: 600, lineHeight: 1.3 }}>Settings</h1>
           {canInstall() && (
             <Section title="Install">
-              <Row icon="ic_sf_plus" badge="blue" title="Add to Home Screen" value="How to" onClick={() => setDialog('install')} />
+              <Row icon="ic_sf_plus" badge="blue" title={isAndroidPhone() ? 'Get the Android App' : 'Add to Home Screen'} value={isAndroidPhone() ? 'Download' : 'How to'} onClick={() => setDialog('install')} />
             </Section>
           )}
           <Section title="General">
@@ -506,7 +506,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
       />
 
       {dialog === 'install' && (
-        <DimeAlertDialog title="Add to Home Screen" onDismiss={close} confirmLabel="Done" onConfirm={close}>
+        <DimeAlertDialog title={isAndroidPhone() ? 'Get the Android App' : 'Add to Home Screen'} onDismiss={close} confirmLabel="Done" onConfirm={close}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <InstallSteps />
             {canInstallOnIos() && <span style={{ fontSize: 15 }}>The Home Screen app keeps its own data. To bring these entries along, use Back Up here first, then Restore From Backup there.</span>}
