@@ -8,7 +8,7 @@ const isIos = () =>
   /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ||
   // The dev server shows the iPhone's install screen on a computer at /?ios
   (import.meta.env.DEV && window.location.search === '?ios');
-const isAndroid = () => /Android/.test(navigator.userAgent) || (import.meta.env.DEV && window.location.search === '?android');
+const isAndroid = () => !isIos() && (/Android/.test(navigator.userAgent) || (import.meta.env.DEV && window.location.search === '?android'));
 const isInstalled = () =>
   (navigator as Navigator & { standalone?: boolean }).standalone === true || window.matchMedia('(display-mode: standalone)').matches;
 /** Browsers inside apps like Messenger, which can't install anything. */
