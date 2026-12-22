@@ -49,6 +49,7 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
       period: overall?.budget.period ?? 'MONTHLY',
       cycleAnchor: overall?.budget.cycleAnchor ?? 'STARTS_ON',
       cycleDay: overall?.budget.cycleDay,
+      customStartEpochDay: overall?.budget.customStartEpochDay ?? null,
       source: 'CASH'
     });
   };

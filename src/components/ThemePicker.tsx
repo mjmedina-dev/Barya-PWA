@@ -97,7 +97,7 @@ const ThemePreview: React.FC<{ mode: ThemeMode; height: number }> = ({ mode, hei
             </div>
             <BaryaContext.Provider value={sample}>
               <LogScreen onAdd={noop} onEdit={noop} />
-              <TabBar tab="LOG" onSelect={noop} onAdd={noop} />
+              <TabBar tab="LOG" onSelect={noop} onAdd={noop} incomeTracking={false} />
             </BaryaContext.Provider>
           </div>
         </div>

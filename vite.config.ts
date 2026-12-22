@@ -19,6 +19,12 @@ export default defineConfig({
         orientation: 'any',
         scope: './',
         start_url: './',
+        // Long-press launcher shortcuts, as in the Android app's shortcuts.xml.
+        shortcuts: [
+          { name: 'Add expense', short_name: 'Add expense', description: 'Log a new expense', url: './?open=add-expense', icons: [{ src: 'shortcuts/expense.png', sizes: '192x192', type: 'image/png' }] },
+          { name: 'Add income', short_name: 'Add income', description: 'Log a new income', url: './?open=add-income', icons: [{ src: 'shortcuts/income.png', sizes: '192x192', type: 'image/png' }] },
+          { name: 'Insights', short_name: 'Insights', description: 'Open spending insights', url: './?open=insights', icons: [{ src: 'shortcuts/insights.png', sizes: '192x192', type: 'image/png' }] }
+        ],
         icons: [
           { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'icon-512.png', sizes: '512x512', type: 'image/png' },

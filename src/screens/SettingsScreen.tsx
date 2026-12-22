@@ -242,6 +242,9 @@ function lastBackupLabel(at: number): string {
 }
 
 /** Hands a file to the share sheet on iPhone (Save to Files, AirDrop…), or downloads it. False when the person backed out. */
+/** As on Android: a backup larger than this is not read. */
+const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+
 async function saveFile(name: string, type: string, text: string): Promise<boolean> {
   const file = new File([text], name, { type });
   const touch = window.matchMedia('(pointer: coarse)').matches;
@@ -308,23 +311,39 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
   const set = <K extends keyof typeof settings>(key: K) => (value: (typeof settings)[K]) => updateSettings((s) => ({ ...s, [key]: value }));
   const day = epochDayToIso(todayEpochDay());
 
+  const reason = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
   const backUp = async () => {
     onPickFile();
-    if (await saveFile(`barya-backup-${day}.json`, 'application/json', buildBackupJson())) {
-      markBackupDone();
-      showToast('Backup saved');
+    try {
+      if (await saveFile(`barya-backup-${day}.json`, 'application/json', buildBackupJson())) {
+        markBackupDone();
+        showToast('Backup saved');
+      }
+    } catch (e) {
+      showToast(`Backup failed: ${reason(e, 'Could not open destination file')}`);
     }
   };
   const exportCsv = async () => {
     onPickFile();
-    if (await saveFile(`barya-${day}.csv`, 'text/csv', buildCsv())) showToast('Spreadsheet saved');
+    try {
+      if (await saveFile(`barya-${day}.csv`, 'text/csv', buildCsv())) showToast('Spreadsheet saved');
+    } catch (e) {
+      showToast(`Export failed: ${reason(e, 'Could not open destination file')}`);
+    }
   };
   const restore = async (file: File | undefined) => {
     if (!file) return;
     try {
-      showToast(`Restored ${restoreBackupJson(await file.text())} transactions`);
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('File is too large to be a Barya backup');
+      let text: string;
+      try {
+        text = await file.text();
+      } catch {
+        throw new Error('Could not open selected file');
+      }
+      showToast(`Restored ${restoreBackupJson(text)} transactions`);
     } catch (e) {
-      showToast(`Restore failed: ${e instanceof Error ? e.message : 'unreadable file'}`);
+      showToast(`Restore failed: ${reason(e, 'unreadable file')}`);
     }
   };
 
@@ -567,7 +586,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
           message={`"${deleting.name}" will be removed. This can't be undone.`}
           onDismiss={() => setDeleting(null)}
           onDelete={() => {
-            if (!deleteCategory(deleting.id)) setInUse(`Cannot delete '${deleting.name}' because existing logs use it.`);
+            if (!deleteCategory(deleting.id)) setInUse(`'${deleting.name}' cannot be deleted because it is used by existing transactions.`);
             setDeleting(null);
           }}
         />

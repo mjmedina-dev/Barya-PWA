@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { DimeIcon, IconName } from '../icons';
 import { Account, argbToCss, Category, CATEGORY_COLORS, QUICK_EMOJIS, TransactionType } from '../types';
@@ -203,6 +203,9 @@ export function useSwipeDown(ref: React.RefObject<HTMLElement | null>, onDismiss
 }
 
 /** A menu anchored to the element it is placed in, drawn over everything else. */
+/** Closes the menu a row is in, then does what the row is for. */
+const MenuClose = React.createContext<(then: () => void) => void>((then) => then());
+
 export const GlassPopoverMenu: React.FC<{
   onDismiss: () => void;
   align?: 'start' | 'center' | 'end';
@@ -212,6 +215,17 @@ export const GlassPopoverMenu: React.FC<{
   const anchor = useRef<HTMLSpanElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<React.CSSProperties>({ visibility: 'hidden', top: 0, left: 0 });
+  // Grows out of the control that opened it, and shrinks back before it goes (GlassPopoverMenu.kt).
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const close = useCallback((then: () => void) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    window.setTimeout(then, 130);
+  }, []);
+  const dismiss = useRef(onDismiss);
+  dismiss.current = onDismiss;
 
   useLayoutEffect(() => {
     const box = anchor.current?.parentElement?.getBoundingClientRect();
@@ -226,28 +240,32 @@ export const GlassPopoverMenu: React.FC<{
     const roomUnder = vh - box.bottom - gap - 8;
     const over = above ? h <= roomOver || roomOver > roomUnder : h > roomUnder && roomOver > roomUnder;
     const x = align === 'end' ? box.right - w : align === 'start' ? box.left : box.left + (box.width - w) / 2;
+    const originX = align === 'start' ? '15%' : align === 'end' ? '85%' : '50%';
     setPos({
       left: Math.max(8, Math.min(x, vw - w - 8)),
       maxHeight: Math.max(120, over ? roomOver : roomUnder),
+      transformOrigin: `${originX} ${over ? '100%' : '0%'}`,
       ...(over ? { bottom: vh - box.top + gap } : { top: box.bottom + gap })
     });
   }, [align, above]);
 
   useEffect(() => {
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && onDismiss();
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && close(() => dismiss.current());
     document.addEventListener('keydown', key);
     return () => document.removeEventListener('keydown', key);
-  }, [onDismiss]);
+  }, [close]);
 
   return (
     <>
       <span ref={anchor} hidden />
       {createPortal(
-        <div onClick={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()}>
-          <div className="dime-popover-backdrop" onClick={onDismiss} />
-          <div ref={menu} className="dime-popover" style={pos} role="menu">
-            {children}
-          </div>
+        <div onClick={(e) => e.stopPropagation()} onTouchStart={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+          <div className="dime-popover-backdrop" onClick={() => close(() => dismiss.current())} />
+          <MenuClose.Provider value={close}>
+            <div ref={menu} className={`dime-popover${closing ? ' closing' : ''}`} style={pos} role="menu">
+              {children}
+            </div>
+          </MenuClose.Provider>
         </div>,
         document.body
       )}
@@ -264,11 +282,13 @@ export const GlassPopoverRow: React.FC<{
   selected?: boolean;
   destructive?: boolean;
   onClick: () => void;
-}> = ({ title, subtitle, detail, icon, selected = false, destructive = false, onClick }) => (
+}> = ({ title, subtitle, detail, icon, selected = false, destructive = false, onClick }) => {
+  const close = useContext(MenuClose);
+  return (
   <button
     type="button"
     className="dime-popover-row"
-    onClick={onClick}
+    onClick={() => close(onClick)}
     style={destructive ? { color: 'var(--alert-red)' } : undefined}
   >
     {icon && <span style={{ width: 24, display: 'inline-flex', justifyContent: 'center', flexShrink: 0 }}>{icon}</span>}
@@ -288,7 +308,8 @@ export const GlassPopoverRow: React.FC<{
       <DimeIcon name="ic_sf_checkmark" size={15} />
     </span>
   </button>
-);
+  );
+};
 
 // ---- DimeToggle (iOS-26 63x28 pill switch) ----
 
@@ -806,7 +827,7 @@ export const DimeNumberPad: React.FC<{
   submitColor,
   hapticsEnabled,
   submitIcon = 'ic_sf_checkmark',
-  submitDescription = 'Submit',
+  submitDescription = 'Submit transaction',
   keysHeight,
   onDigit,
   onOperator,
@@ -989,6 +1010,7 @@ export const DimeCalendar: React.FC<{
           type="button"
           className="row"
           style={{ gap: 6, padding: '10px 6px', borderRadius: 14, fontSize: 17, fontWeight: 600, color: 'var(--primary-text)' }}
+          aria-label="Choose year" aria-expanded={choosingYear}
           onClick={() => setChoosingYear((v) => !v)}
         >
           <span>{MONTHS_FULL[viewMonth - 1]} {viewYear}</span>
@@ -1301,7 +1323,7 @@ export const EmojiRow: React.FC<{ emoji: string; choices: string[]; onPick: (e: 
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <button type="button" className="dime-form-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+      <button type="button" className="dime-form-row" title="Choose icon" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <span style={rowLabel}>Icon</span>
         <span className="row" style={{ fontSize: 20, gap: 8 }}>
           {emoji}

@@ -61,12 +61,16 @@ const BaryaAppInner: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
-  // A tapped notification says where to go: ?open=budgets, log, debts, settings or new-budget.
+  // A tapped notification or home-screen shortcut says where to go: ?open=log, insights, budgets, debts, settings,
+  // new-budget, add-expense or add-income.
   useEffect(() => {
     const go = (where: string | null) => {
       if (!where) return;
       if (where === 'log') setTab('LOG');
+      else if (where === 'insights') setTab('INSIGHTS');
       else if (where === 'settings') setTab('SETTINGS');
+      // Home-screen shortcuts: the entry sheet opens (after unlocking, when a PIN is set).
+      else if (where === 'add-expense' || where === 'add-income') setSheet({ editingId: null, type: where === 'add-income' ? 'INCOME' : 'EXPENSE' });
       else if (where === 'budgets' || where === 'debts' || where === 'new-budget') {
         setTab('PLAN');
         setPlanTarget(where);
@@ -118,9 +122,9 @@ const BaryaAppInner: React.FC = () => {
     );
   }
 
-  const openNew = () => {
+  const openNew = (type: TransactionType = 'EXPENSE') => {
     triggerHaptic(settings.hapticsEnabled, 8);
-    setSheet({ editingId: null, type: 'EXPENSE' });
+    setSheet({ editingId: null, type });
   };
   const openEdit = (tx: Transaction) => setSheet({ editingId: tx.id, type: tx.type });
   const editing = sheet?.editingId != null ? transactionsById.get(sheet.editingId) ?? null : null;
@@ -128,13 +132,13 @@ const BaryaAppInner: React.FC = () => {
   return (
     <div className="app-shell">
       <main key={tab} className="dime-page">
-        {tab === 'LOG' && <LogScreen onAdd={openNew} onEdit={openEdit} />}
+        {tab === 'LOG' && <LogScreen onAdd={() => openNew()} onEdit={openEdit} />}
         {tab === 'INSIGHTS' && <InsightsScreen onEdit={openEdit} />}
         {tab === 'PLAN' && <PlanScreen target={locked ? null : planTarget} onTargetHandled={() => setPlanTarget(null)} />}
         {tab === 'SETTINGS' && <SettingsScreen onPickFile={() => { pickingUntil.current = Date.now() + PICKER_GRACE_MS; }} />}
       </main>
 
-      <TabBar tab={tab} onSelect={setTab} onAdd={openNew} />
+      <TabBar tab={tab} onSelect={setTab} onAdd={openNew} incomeTracking={settings.incomeTracking} onLongPress={() => triggerHaptic(settings.hapticsEnabled, 20)} />
 
       {sheet && (sheet.editingId == null || editing) && (
         <AddTransactionSheet editing={editing} initialType={sheet.type} onClose={() => setSheet(null)} />

@@ -422,12 +422,20 @@ button {
   border: 1px solid var(--popover-border);
   box-shadow: var(--popover-shadow);
   padding: 6px 0;
-  animation: popIn 0.14s cubic-bezier(0.2, 0.9, 0.3, 1);
+  /* spring(dampingRatio 0.78, stiffness 520) from 80%, out of the control that opened it */
+  animation: popIn 0.3s cubic-bezier(0.32, 1.25, 0.6, 1);
+}
+.dime-popover.closing {
+  animation: popOut 0.13s ease forwards;
+  pointer-events: none;
 }
 
 @keyframes popIn {
-  from { opacity: 0; transform: scale(0.95); }
+  from { opacity: 0; transform: scale(0.8); }
   to { opacity: 1; transform: scale(1); }
+}
+@keyframes popOut {
+  to { opacity: 0; transform: scale(0.8); }
 }
 
 .dime-popover-row {
@@ -568,6 +576,10 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* A long press opens Expense / Income, never the browser's own menu or a text selection. */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .dime-tab-add-pill {
