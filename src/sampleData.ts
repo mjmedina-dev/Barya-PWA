@@ -1,5 +1,6 @@
 import { addMonthsEpochDay, epochDayToYmd } from './analytics';
 import { createInitialState, PersistedState } from './db';
+import { withRepeat } from './debtLedger';
 import { Account, Budget, Debt, Goal, RepeatCycle, SYSTEM_KEY_HELD, Transaction, TransactionType, Transfer } from './types';
 
 /**
@@ -72,10 +73,21 @@ export function buildSampleState(current: PersistedState, today: number, days = 
     id: nextId++, note: '', emoji: '🤝', colorHex: 0xFF279AF4, paidAmount: 0, direction: 'OWED_TO_ME', createdEpochDay: today,
     dueEpochDay: null, isSettled: false, paidBeforeSettle: null, managedAccountId: null, ...d
   });
+  const loanFrom = addMonthsEpochDay(today, -1) - 3;
+  const loan = withRepeat(
+    debt({
+      personName: 'Kuya Ben', note: 'Motorcycle', emoji: '🏍️', totalAmount: 2500, paidAmount: 2500,
+      isSettled: true, paidBeforeSettle: 0, direction: 'I_OWE', createdEpochDay: loanFrom, dueEpochDay: loanFrom + 10
+    }),
+    'MONTHLY',
+    12,
+    loanFrom
+  );
   const debts: Debt[] = [
     debt({ personName: 'Juan', note: 'Concert tickets', emoji: '🎫', totalAmount: 3500, paidAmount: 1000, createdEpochDay: today - 20, dueEpochDay: today + 10 }),
     debt({ personName: 'Maria', note: 'Dinner split', emoji: '🍜', totalAmount: 820, createdEpochDay: today - 12, dueEpochDay: today - 2 }),
     debt({ personName: 'Ate Liza', note: 'Rent help', emoji: '🏠', totalAmount: 5000, paidAmount: 2000, direction: 'I_OWE', createdEpochDay: today - 30, dueEpochDay: today + 20 }),
+    loan,
     debt({ personName: 'Paolo', note: 'Gas money', emoji: '⛽', totalAmount: 600, paidAmount: 600, createdEpochDay: today - 40, isSettled: true })
   ];
   const goals: Goal[] = [

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { DimeIcon } from '../icons';
 import { useBarya } from '../store';
-import { argbToCss, Budget, BudgetCycleAnchor, BudgetPeriod, BudgetStatus, CATEGORY_COLORS } from '../types';
-import { amountInputText, budgetCycleRange, epochDayToYmd, formatCurrency, formatCycleRange, formatOrdinalDay, parseAmountInput, splitCurrency } from '../analytics';
+import { argbToCss, Budget, BudgetPeriod, BudgetStatus, CATEGORY_COLORS } from '../types';
+import { amountInputText, budgetCycleRange, epochDayToYmd, formatCurrency, formatCycleRange, formatOrdinalDay, parseAmountInput, splitCurrency, twiceMonthlyLabel } from '../analytics';
+import { BUDGET_PERIOD_LABEL } from '../labels';
 import { InsightsCard } from './Cards';
 import {
   AccountDropdown,
@@ -22,8 +23,9 @@ import {
   NewCategoryDialog
 } from './DimePrimitives';
 
-const PERIOD_LABEL: Record<BudgetPeriod, string> = { DAILY: 'Daily', WEEKLY: 'Weekly', MONTHLY: 'Monthly', YEARLY: 'Yearly', CUSTOM: 'Date Range' };
-const ANCHOR_LABEL: Record<BudgetCycleAnchor, string> = { STARTS_ON: 'Starts on', ENDS_ON: 'Ends on' };
+/** The first of the two days of the usual paydays, listed before the others. */
+const USUAL_PAYDAYS = [15, 1, 5, 10];
+const OTHER_PAYDAYS = Array.from({ length: 15 }, (_, i) => i + 1).filter((d) => !USUAL_PAYDAYS.includes(d));
 /** 1 is Monday, as budgets store it. */
 const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -35,11 +37,13 @@ const OverBadge: React.FC = () => (
   <span aria-label="Over budget" style={{ width: 18, height: 18, flexShrink: 0, borderRadius: 999, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 13, fontWeight: 600, color: 'var(--budget-red)', background: 'color-mix(in srgb, var(--budget-red) 22%, transparent)' }}>!</span>
 );
 
-export const OverallBudgetCard: React.FC<{ status: BudgetStatus; onClick: () => void }> = ({ status, onClick }) => {
+export const OverallBudgetCard: React.FC<{ status: BudgetStatus; onClick: () => void }> = React.memo(({ status, onClick }) => {
   const { currency } = useBarya();
   const over = status.isOverBudget;
+  const running = !status.notStarted && !over;
   const days = status.daysRemainingInPeriod;
   const money = (v: number) => formatCurrency(v, currency);
+  const short = status.scheduled - status.remaining;
   return (
     <InsightsCard onClick={onClick} label="Edit overall budget">
       <div className="row" style={{ justifyContent: 'space-between' }}>
@@ -56,11 +60,19 @@ export const OverallBudgetCard: React.FC<{ status: BudgetStatus; onClick: () => 
       <DimeBudgetMeter progressRatio={status.progressRatio} fillColor={over ? 'var(--budget-red)' : 'var(--dark-bg)'} elapsedRatio={status.elapsedPeriodRatio} />
       <div className="card-sub" style={{ marginTop: 12 }}>{money(status.spent)} spent of {money(status.limit)}</div>
       {!over && days > 1 && <div className="card-sub" style={{ marginTop: 2 }}>{money(status.dailySafeAllowance)} a day for {days} days</div>}
+      {running && status.lentOut > 0.005 && (
+        <div className="card-sub" style={{ marginTop: 2 }}>Includes {money(status.lentOut)} lent and not yet paid back</div>
+      )}
+      {running && status.scheduled > 0.005 && (
+        short > 0.005
+          ? <div className="card-sub" style={{ marginTop: 2, color: 'var(--alert-red)' }}>{money(short)} short for what&apos;s still to come</div>
+          : <div className="card-sub" style={{ marginTop: 2 }}>{money(status.scheduled)} set aside for what&apos;s still to come</div>
+      )}
     </InsightsCard>
   );
-};
+});
 
-export const BudgetTile: React.FC<{ status: BudgetStatus; onClick: () => void }> = ({ status, onClick }) => {
+export const BudgetTile: React.FC<{ status: BudgetStatus; onClick: () => void }> = React.memo(({ status, onClick }) => {
   const { currency } = useBarya();
   const over = status.isOverBudget;
   const limit = formatCurrency(status.limit, currency);
@@ -77,48 +89,63 @@ export const BudgetTile: React.FC<{ status: BudgetStatus; onClick: () => void }>
       <DimeBudgetMeter progressRatio={status.progressRatio} fillColor={over ? 'var(--budget-red)' : argbToCss(status.category?.colorHex ?? CATEGORY_COLORS[0])} elapsedRatio={status.elapsedPeriodRatio} />
     </InsightsCard>
   );
-};
+});
 
 export const BudgetEditor: React.FC<{ initial: Budget; onDismiss: () => void }> = ({ initial, onDismiss }) => {
   const { budgets, categories, accounts, currency, settings, today, saveBudget, deleteBudget, addCategory } = useBarya();
   const monday = settings.startWeekOnMonday;
+  // A cycle is set by the day it starts on. One saved by the day it ends on, as was possible before, starts the day after.
   const endsOn = initial.cycleAnchor === 'ENDS_ON';
   const [amount, setAmount] = useState(initial.id ? amountInputText(initial.limitAmount) : '');
   const [categoryId, setCategoryId] = useState<number | null>(initial.categoryId ?? null);
   const [accountId, setAccountId] = useState<number | null>(accounts.some((a) => a.id === initial.sourceAccountId) ? initial.sourceAccountId! : null);
   const [period, setPeriod] = useState(initial.period);
-  const [anchor, setAnchor] = useState(initial.cycleAnchor);
-  const [weekDay, setWeekDay] = useState(
-    initial.period === 'WEEKLY' && initial.cycleDay != null ? clamp(initial.cycleDay, 1, 7) : endsOn ? (monday ? 7 : 6) : monday ? 1 : 7
+  const [weekDay, setWeekDay] = useState(() => {
+    const day = initial.period === 'WEEKLY' && initial.cycleDay != null ? clamp(initial.cycleDay, 1, 7) : null;
+    return day == null ? (monday ? 1 : 7) : endsOn ? (day % 7) + 1 : day;
+  });
+  const [monthDay, setMonthDay] = useState(() => {
+    const day = initial.period === 'MONTHLY' && initial.cycleDay != null ? clamp(initial.cycleDay, 1, 31) : null;
+    return day == null ? 1 : endsOn ? (day % 31) + 1 : day;
+  });
+  const [firstPayday, setFirstPayday] = useState(() =>
+    initial.period === 'TWICE_MONTHLY' && initial.cycleDay != null ? clamp(initial.cycleDay, 1, 15) : USUAL_PAYDAYS[0]
   );
-  const [monthDay, setMonthDay] = useState(initial.period === 'MONTHLY' && initial.cycleDay != null ? clamp(initial.cycleDay, 1, 31) : endsOn ? 31 : 1);
   const [start, setStart] = useState(initial.period === 'CUSTOM' && initial.customStartEpochDay != null ? initial.customStartEpochDay : today);
   const [length, setLength] = useState(initial.period === 'CUSTOM' ? Math.max(1, initial.cycleDay ?? 30) : 30);
   const [takenHint, setTakenHint] = useState(false);
-  // Null until chosen: a day still ahead in this month or week means the coming one.
-  const [waitsForNext, setWaitsForNext] = useState<boolean | null>((initial.customStartEpochDay ?? -Infinity) > today);
+  // Null until chosen: a day still ahead in this month or week means the coming one. Between two paydays there always
+  // is one ahead, so that says nothing.
+  const [waitsForNext, setWaitsForNext] = useState<boolean | null>(() =>
+    initial.id ? (initial.customStartEpochDay ?? -Infinity) > today : null
+  );
   const [dialog, setDialog] = useState<'start' | 'end' | 'category' | 'delete' | null>(null);
 
   const others = budgets.filter((b) => b.id !== initial.id);
   const taken = (id: number | null) => others.some((b) => (b.categoryId ?? null) === id);
   const conflict = taken(categoryId);
   const limit = parseAmountInput(amount) ?? 0;
-  const cycleDay = period === 'WEEKLY' ? weekDay : period === 'MONTHLY' ? monthDay : period === 'CUSTOM' ? length : null;
-  const cycleOn = (day: number) => budgetCycleRange(period, anchor, cycleDay, day, monday, period === 'CUSTOM' ? start : null);
+  const cycleDay =
+    period === 'WEEKLY' ? weekDay
+      : period === 'TWICE_MONTHLY' ? firstPayday
+        : period === 'MONTHLY' ? monthDay
+          : period === 'CUSTOM' ? length : null;
+  const cycleOn = (day: number) => budgetCycleRange(period, 'STARTS_ON', cycleDay, day, monday, period === 'CUSTOM' ? start : null);
   // A budget starting on a day can begin with the cycle already running, or wait for the next one.
-  const picksFirstCycle = anchor === 'STARTS_ON' && (period === 'WEEKLY' || period === 'MONTHLY');
+  const picksFirstCycle = period === 'WEEKLY' || period === 'TWICE_MONTHLY' || period === 'MONTHLY';
   const current = cycleOn(today);
   const next = cycleOn(current[1] + 1);
   const nextIsThisPeriod = period === 'WEEKLY'
     ? next[0] <= budgetCycleRange('WEEKLY', 'STARTS_ON', null, today, monday, null)[1]
-    : (() => { const a = epochDayToYmd(next[0]); const b = epochDayToYmd(today); return a.year === b.year && a.month === b.month; })();
+    : period === 'MONTHLY'
+      ? (() => { const a = epochDayToYmd(next[0]); const b = epochDayToYmd(today); return a.year === b.year && a.month === b.month; })()
+      : false;
   const startsNext = picksFirstCycle && (waitsForNext ?? nextIsThisPeriod);
   const [from, to] = startsNext ? next : current;
   const startsLater = from > today;
   const daysLeft = Math.max(1, to - today + 1);
   const setPeriodChoice = (p: BudgetPeriod) => { setPeriod(p); setWaitsForNext(null); };
-  const cycles = period === 'WEEKLY' || period === 'MONTHLY';
-  const expense = categories.filter((c) => c.type === 'EXPENSE');
+  const expense = useMemo(() => categories.filter((c) => c.type === 'EXPENSE'), [categories]);
   const category = expense.find((c) => c.id === categoryId);
   const pick = (id: number | null) => {
     const isTaken = taken(id);
@@ -130,8 +157,7 @@ export const BudgetEditor: React.FC<{ initial: Budget; onDismiss: () => void }> 
       ? `Starts ${shortDate(from)}. Spending before then won't count.`
       : `Now: ${formatCycleRange(from, to)} · ${daysLeft} ${daysLeft === 1 ? 'day' : 'days'} left.`,
     period === 'CUSTOM' && `Then a new ${length}-day cycle starts.`,
-    period === 'MONTHLY' && monthDay >= 29 && 'Shorter months use their last day.',
-    cycles && anchor !== initial.cycleAnchor && 'Changing the cycle changes which dates count.'
+    (period === 'MONTHLY' && monthDay >= 29 || period === 'TWICE_MONTHLY' && firstPayday + 15 >= 29) && 'Shorter months use their last day.'
   ].filter(Boolean).join(' ');
 
   return (
@@ -150,7 +176,7 @@ export const BudgetEditor: React.FC<{ initial: Budget; onDismiss: () => void }> 
             categoryId,
             limitAmount: limit,
             period,
-            cycleAnchor: anchor,
+            cycleAnchor: 'STARTS_ON',
             cycleDay,
             customStartEpochDay: period === 'CUSTOM' ? start : startsNext ? next[0] : null
           });
@@ -180,32 +206,37 @@ export const BudgetEditor: React.FC<{ initial: Budget; onDismiss: () => void }> 
           </FormCard>
           {(conflict || takenHint) && <FormNote error>A budget already exists for that selection. Edit it instead.</FormNote>}
           <FormCard>
-            <DropdownRow label="Time Frame" value={PERIOD_LABEL[period]}>
-              {(close) => (Object.keys(PERIOD_LABEL) as BudgetPeriod[]).map((p) => (
-                <GlassPopoverRow key={p} title={PERIOD_LABEL[p]} selected={p === period} onClick={() => { close(); setPeriodChoice(p); }} />
+            <DropdownRow label="Time Frame" value={BUDGET_PERIOD_LABEL[period]}>
+              {(close) => (Object.keys(BUDGET_PERIOD_LABEL) as BudgetPeriod[]).map((p) => (
+                <GlassPopoverRow key={p} title={BUDGET_PERIOD_LABEL[p]} selected={p === period} onClick={() => { close(); setPeriodChoice(p); }} />
               ))}
             </DropdownRow>
-            {cycles && (
-              <>
-                <FormDivider />
-                <DropdownRow label="Cycle" value={ANCHOR_LABEL[anchor]}>
-                  {(close) => (Object.keys(ANCHOR_LABEL) as BudgetCycleAnchor[]).map((a) => (
-                    <GlassPopoverRow key={a} title={ANCHOR_LABEL[a]} selected={a === anchor} onClick={() => { close(); setAnchor(a); setWaitsForNext(null); }} />
-                  ))}
-                </DropdownRow>
-                <FormDivider />
-              </>
-            )}
+            {picksFirstCycle && <FormDivider />}
             {period === 'WEEKLY' && (
-              <DropdownRow label="Day" value={WEEKDAYS[weekDay - 1]}>
+              <DropdownRow label="Starts On" value={WEEKDAYS[weekDay - 1]}>
                 {(close) => (monday ? [1, 2, 3, 4, 5, 6, 7] : [7, 1, 2, 3, 4, 5, 6]).map((d) => (
                   <GlassPopoverRow key={d} title={WEEKDAYS[d - 1]} selected={d === weekDay} onClick={() => { close(); setWeekDay(d); setWaitsForNext(null); }} />
                 ))}
               </DropdownRow>
             )}
             {period === 'MONTHLY' && (
-              <DropdownRow label="Day" value={`The ${formatOrdinalDay(monthDay)}`}>
+              <DropdownRow label="Starts On" value={`The ${formatOrdinalDay(monthDay)}`}>
                 {(close) => <MonthDayGrid selected={monthDay} onPick={(d) => { close(); setMonthDay(d); setWaitsForNext(null); }} />}
+              </DropdownRow>
+            )}
+            {period === 'TWICE_MONTHLY' && (
+              <DropdownRow label="Paydays" value={twiceMonthlyLabel(firstPayday)}>
+                {(close) => (
+                  <>
+                    {USUAL_PAYDAYS.map((d) => (
+                      <GlassPopoverRow key={d} title={twiceMonthlyLabel(d)} selected={d === firstPayday} onClick={() => { close(); setFirstPayday(d); setWaitsForNext(null); }} />
+                    ))}
+                    <FormDivider />
+                    {OTHER_PAYDAYS.map((d) => (
+                      <GlassPopoverRow key={d} title={twiceMonthlyLabel(d)} selected={d === firstPayday} onClick={() => { close(); setFirstPayday(d); setWaitsForNext(null); }} />
+                    ))}
+                  </>
+                )}
               </DropdownRow>
             )}
             {picksFirstCycle && (

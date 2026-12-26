@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useBarya } from '../store';
 import { argbToCss, CATEGORY_COLORS, Goal, GoalMove } from '../types';
-import { addMonthsEpochDay, amountInputText, formatCurrency, formatFullDate, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
+import { addMonthsEpochDay, amountInputText, epochDayToYmd, formatCurrency, formatFullDate, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
 import { nameOf } from './Entries';
 import { CardChip, InsightsCard, EmptyPage } from './Cards';
 import {
@@ -72,18 +72,40 @@ export const GoalsContent: React.FC<{ editing: Goal | null; onEdit: (g: Goal | n
   );
 };
 
+/** What to put in, and how often, to reach [goal] by [due]; or that the day has passed. */
+function goalPlan(goal: Goal, due: number, today: number, money: (v: number) => string): string {
+  const by = formatFullDate(due);
+  if (due < today) return `Past its target date, ${by}`;
+  const a = epochDayToYmd(today);
+  const b = epochDayToYmd(due);
+  let months = (b.year - a.year) * 12 + (b.month - a.month);
+  if (b.day < a.day) months--;
+  const weeks = Math.floor((due - today) / 7);
+  const remaining = Math.max(0, goal.targetAmount - goal.savedAmount);
+  // Rounded up, so the last one doesn't leave it a cent short.
+  const each = (times: number) => Math.ceil(Math.round(roundToCents(remaining) * 100) / times) / 100;
+  if (months >= 1) return `${money(each(months))} a month to reach it by ${by}`;
+  if (weeks >= 1) return `${money(each(weeks))} a week to reach it by ${by}`;
+  return `${money(each(1))} more to reach it by ${by}`;
+}
+
 const GoalCard: React.FC<{ goal: Goal; onClick: () => void; onAdd: () => void; onTakeOut: () => void }> = ({ goal, onClick, onAdd, onTakeOut }) => {
-  const { currency } = useBarya();
+  const { currency, today } = useBarya();
   const reached = isReached(goal);
   const progress = progressOf(goal);
-  const sub = reached ? 'Goal reached 🎉' : goal.dueEpochDay != null ? `By ${formatFullDate(goal.dueEpochDay)}` : 'No target date';
+  const overdue = !reached && goal.dueEpochDay != null && goal.dueEpochDay < today;
+  const sub = reached
+    ? 'Goal reached 🎉'
+    : goal.dueEpochDay != null
+      ? goalPlan(goal, goal.dueEpochDay, today, (v) => formatCurrency(v, currency))
+      : 'No target date';
   return (
     <InsightsCard onClick={onClick} label={`Edit ${goal.name}`}>
       <div className="row" style={{ gap: 12 }}>
         <span style={{ width: 44, height: 44, flexShrink: 0, borderRadius: 14, fontSize: 20, display: 'flex', alignItems: 'center', justifyContent: 'center', background: argbToCss(goal.colorHex, 0.25) }}>{goal.emoji}</span>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="ellipsis" style={{ fontSize: 17, fontWeight: 600 }}>{goal.name}</div>
-          <div className="ellipsis card-sub" style={{ marginTop: 2 }}>{sub}</div>
+          <div className="card-sub" style={{ marginTop: 2, color: overdue ? 'var(--alert-red)' : undefined }}>{sub}</div>
         </div>
         <span style={{ fontSize: 17, fontWeight: 600, color: 'var(--subtitle-text)' }}>{Math.floor(progress * 100 + 1e-9)}%</span>
       </div>

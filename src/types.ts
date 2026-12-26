@@ -1,10 +1,10 @@
 export type TransactionType = 'EXPENSE' | 'INCOME';
 export type DebtDirection = 'OWED_TO_ME' | 'I_OWE';
-export type RepeatCycle = 'NONE' | 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY';
+export type RepeatCycle = 'NONE' | 'DAILY' | 'WEEKLY' | 'TWICE_MONTHLY' | 'MONTHLY' | 'YEARLY';
 export type TimePeriod = 'TODAY' | 'WEEK' | 'MONTH' | 'YEAR' | 'ALL';
-export type LogSummaryMode = 'TOTAL_SPENT' | 'TOTAL_INCOME' | 'NET_TOTAL';
+export type LogSummaryMode = 'LEFT_TODAY' | 'TOTAL_SPENT' | 'TOTAL_INCOME' | 'NET_TOTAL';
 export type NumberEntryMode = 'DECIMAL' | 'CENTS_SHIFT';
-export type BudgetPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
+export type BudgetPeriod = 'DAILY' | 'WEEKLY' | 'TWICE_MONTHLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type BudgetCycleAnchor = 'STARTS_ON' | 'ENDS_ON';
 export type ThemeMode = 'LIGHT' | 'DARK' | 'PINK' | 'COASTAL' | 'SYSTEM';
 export type AppFontChoice = 'ROUNDED' | 'ATKINSON' | 'SYSTEM';
@@ -160,6 +160,8 @@ export interface Transaction {
   debtPart?: DebtPart | null;
   /** Shared by a payment and its other side on the managed account it repays. */
   debtPair?: number | null;
+  /** Recurring roots only: the day the rhythm counts from, when it isn't the entry's own. */
+  repeatFromEpochDay?: number | null;
 }
 
 export interface Budget {
@@ -178,6 +180,20 @@ export function budgetSourceKey(b: Budget): string {
   return b.sourceAccountId != null ? `ACCOUNT:${b.sourceAccountId}` : b.source;
 }
 
+/** How a debt comes back. The newest debt of a series carries it and hands it on to the next one. */
+export interface DebtRepeat {
+  cycle: RepeatCycle;
+  /** What each new debt is for, whatever was changed on one of them or added to it. */
+  amount: number;
+  /** The day the rhythm counts from, and the due date that went with it. */
+  fromEpochDay: number;
+  dueFromEpochDay?: number | null;
+  /** How many steps from there the series has come. */
+  count: number;
+  /** How many more are still to be added; null: no end. */
+  left?: number | null;
+}
+
 export interface Debt {
   id: number;
   personName: string;
@@ -193,6 +209,9 @@ export interface Debt {
   paidBeforeSettle?: number | null;
   /** The managed account this money was taken from: repayments go back into it. */
   managedAccountId?: number | null;
+  repeat?: DebtRepeat | null;
+  /** One of a repeating series. Often what is due (rent, a share of a bill) rather than money lent out. */
+  inSeries?: boolean;
 }
 
 export interface Account {
@@ -333,6 +352,16 @@ export interface BudgetStatus {
   addedIncome: number;
   /** Its first cycle begins after the reference date, so nothing counts yet. */
   notStarted: boolean;
+  /** What today's share still holds after what was spent today. Below zero when today went over it. */
+  leftToday: number;
+}
+
+/** Something the user logs again and again, offered for one tap. [amount] is null when it differs every time. */
+export interface UsualEntry {
+  note: string;
+  amount: number | null;
+  categoryId: number;
+  accountId: number | null;
 }
 
 export const CATEGORY_COLORS: number[] = [

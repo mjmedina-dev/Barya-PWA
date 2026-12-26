@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { DimeIcon } from '../icons';
 import { useBarya } from '../store';
-import { argbToCss, CategoryBreakdownItem, Transaction, TransactionType } from '../types';
+import { argbToCss, CategoryBreakdownItem, RepeatCycle, Transaction, TransactionType } from '../types';
 import {
   calculateCategoryBreakdown, epochDayToYmd, forecastSpending, formatCurrency, formatFullDate, formatPeriodStepperTitle, formatShortDate,
   isOwnEntry, MONTHS_LONG, MONTHS_SHORT, nextCharge, periodRange, splitCurrency, ymdToEpochDay
@@ -57,7 +57,7 @@ function buildBuckets(frame: Frame, start: number, end: number, expenses: Transa
   });
 }
 
-const PER_MONTH = { DAILY: 365 / 12, WEEKLY: 52 / 12, MONTHLY: 1, YEARLY: 1 / 12, NONE: 0 };
+const PER_MONTH: Record<RepeatCycle, number> = { DAILY: 365 / 12, WEEKLY: 52 / 12, TWICE_MONTHLY: 2, MONTHLY: 1, YEARLY: 1 / 12, NONE: 0 };
 const monthly = (t: Transaction) => t.amount * PER_MONTH[t.repeatCycle];
 
 function rangeTitle(start: number, end: number, today: number): string {
@@ -129,36 +129,53 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
   const isCurrent = today >= start && today <= end;
   const [prevStart, prevEnd] = custom ? [start - length, start - 1] : frameRange(offset - 1);
 
-  const past = useMemo(() => transactions.filter((t) => t.dateEpochDay <= today && isOwnEntry(t, categoriesById)), [transactions, today, categoriesById]);
+  const ownTransactions = useMemo(() => transactions.filter((t) => isOwnEntry(t, categoriesById)), [transactions, categoriesById]);
+  const past = useMemo(() => ownTransactions.filter((t) => t.dateEpochDay <= today), [ownTransactions, today]);
   const firstDay = useMemo(() => past.reduce((m, t) => Math.min(m, t.dateEpochDay), Infinity), [past]);
   const current = useMemo(() => inRange(past, start, end), [past, start, end]);
   const expenses = useMemo(() => current.filter((t) => t.type === 'EXPENSE'), [current]);
   const bars = useMemo(() => buildBuckets(frame, start, end, expenses, today), [frame, start, end, expenses, today]);
   const breakdown = useMemo(() => calculateCategoryBreakdown(current, categoriesById, 'EXPENSE'), [current, categoriesById]);
   const largest = useMemo(() => [...expenses].sort((a, b) => b.amount - a.amount), [expenses]);
-  const recurring = useMemo(
-    () =>
-      transactions
-        .filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null && t.type === 'EXPENSE' && isOwnEntry(t, categoriesById))
-        .map((tx) => ({ tx, next: nextCharge(tx, today) }))
-        .sort((a, b) => a.next - b.next || b.tx.amount - a.tx.amount),
-    [transactions, today, categoriesById]
-  );
-  const perMonth = recurring.reduce((s, r) => s + monthly(r.tx), 0);
+  const recurring = useMemo(() => {
+    const charges = new Map<number, Transaction[]>();
+    for (const t of transactions) {
+      if (t.templateId != null) {
+        const list = charges.get(t.templateId) ?? [];
+        list.push(t);
+        charges.set(t.templateId, list);
+      }
+    }
+    return transactions
+      .filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null && t.type === 'EXPENSE' && isOwnEntry(t, categoriesById))
+      .map((root) => {
+        // What a tap opens: the one it repeats from may be months old, and changing that would rewrite an old record.
+        const newest = [...(charges.get(root.id) ?? []), root].reduce((best, cur) =>
+          cur.dateEpochDay > best.dateEpochDay || (cur.dateEpochDay === best.dateEpochDay && cur.id > best.id) ? cur : best
+        );
+        return { tx: root, next: nextCharge(root, today), newest };
+      })
+      .sort((a, b) => a.next - b.next || b.tx.amount - a.tx.amount);
+  }, [transactions, today, categoriesById]);
+  const perMonth = useMemo(() => recurring.reduce((s, r) => s + monthly(r.tx), 0), [recurring]);
 
-  const spent = total(current, 'EXPENSE');
-  const income = total(current, 'INCOME');
-  const prevSpent = total(inRange(past, prevStart, prevEnd), 'EXPENSE');
+  const spent = useMemo(() => total(current, 'EXPENSE'), [current]);
+  const income = useMemo(() => total(current, 'INCOME'), [current]);
+  const prevSpent = useMemo(() => total(inRange(past, prevStart, prevEnd), 'EXPENSE'), [past, prevStart, prevEnd]);
   const last = Math.min(end, today);
   const trackedFrom = Math.max(start, Number.isFinite(firstDay) ? firstDay : start);
-  const units =
-    frame === 'YEAR'
-      ? monthOf(last) - monthOf(current.length ? Math.min(...current.map((t) => t.dateEpochDay)) : start) + 1
-      : last - trackedFrom + 1;
+  const units = useMemo(
+    () =>
+      frame === 'YEAR'
+        ? monthOf(last) - monthOf(current.length ? Math.min(...current.map((t) => t.dateEpochDay)) : start) + 1
+        : last - trackedFrom + 1,
+    [frame, last, current, start, trackedFrom]
+  );
   const average = spent / Math.max(1, units);
-  const forecast = isCurrent && !custom
-    ? forecastSpending(expenses, transactions.filter((t) => isOwnEntry(t, categoriesById)), trackedFrom, today, end)
-    : null;
+  const forecast = useMemo(
+    () => (isCurrent && !custom ? forecastSpending(expenses, ownTransactions, trackedFrom, today, end) : null),
+    [isCurrent, custom, expenses, ownTransactions, trackedFrom, today, end]
+  );
   const compared = forecast ?? (today >= end && spent > 0.005 ? spent : null);
   const change = compared != null && prevSpent > 0.005 ? Math.round(((compared - prevSpent) / prevSpent) * 100) : 0;
   const frameName = frame.toLowerCase();
@@ -335,7 +352,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
               <div className="row" style={{ justifyContent: 'space-between' }}><CardTitle>Recurring</CardTitle><span className="card-sub">{money(perMonth * 12)}/year</span></div>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 2, marginTop: 6 }}><Amount value={perMonth} size={22} /><span style={{ fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)' }}>/month</span></div>
             </div>
-            <div style={{ padding: '0 6px' }}>{recurring.slice(0, 3).map(({ tx, next }) => <TxRow key={tx.id} tx={tx} subtitle={dueText(next, today)} onEdit={onEdit} />)}</div>
+            <div style={{ padding: '0 6px' }}>{recurring.slice(0, 3).map(({ tx, next, newest }) => <TxRow key={tx.id} tx={tx} subtitle={dueText(next, today)} onEdit={() => onEdit(newest)} />)}</div>
           </InsightsCard>
         )}
       </div>
@@ -356,7 +373,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
               {sum != null && <Amount value={sum} size={34} style={{ padding: '8px 6px' }} />}
               {route.kind === 'categories' && breakdown.map((b) => <CategoryRow key={b.category.id} item={b} onClick={() => setRoute({ kind: 'category', id: b.category.id })} />)}
               {items.map((t) => <TxRow key={t.id} tx={t} onEdit={onEdit} />)}
-              {route.kind === 'recurring' && recurring.map(({ tx, next }) => <TxRow key={tx.id} tx={tx} subtitle={`${dueText(next, today)} · ${REPEAT_SHORT[tx.repeatCycle]}`} onEdit={onEdit} />)}
+              {route.kind === 'recurring' && recurring.map(({ tx, next, newest }) => <TxRow key={tx.id} tx={tx} subtitle={`${dueText(next, today)} · ${REPEAT_SHORT[tx.repeatCycle]}`} onEdit={() => onEdit(newest)} />)}
             </div>
           </div>
         </DimeSheet>

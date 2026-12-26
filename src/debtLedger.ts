@@ -1,9 +1,30 @@
-import { managedCounterpart, managedRepaymentNote, reopenedPaidAmount, roundToCents } from './analytics';
-import { Account, Category, Debt, DebtPart, SYSTEM_KEY_DEBT, Transaction, TransactionType, Transfer } from './types';
+import {
+  findDueRecurringInstances,
+  firstOccurrenceIndexAfter,
+  managedCounterpart,
+  managedRepaymentNote,
+  nthOccurrence,
+  reopenedPaidAmount,
+  roundToCents
+} from './analytics';
+import { SeriesScope } from './series';
+import {
+  Account,
+  Category,
+  Debt,
+  DebtPart,
+  DebtRepeat,
+  RepeatCycle,
+  SYSTEM_KEY_DEBT,
+  Transaction,
+  TransactionType,
+  Transfer
+} from './types';
 
 /**
  * Debts, transactions and transfers that change together. Saved in one step, so a debt and its entries never disagree.
- * An item with id 0 is new; one linked to [NEW_DEBT] belongs to the new debt in [debts].
+ * An item with id 0 is new; one linked to [NEW_DEBT] belongs to the new debt in [debts]. Several new debts at once have
+ * ids below zero instead, each its own, and what is linked to that id belongs to it.
  */
 export interface LedgerChange {
   debts: Debt[];
@@ -31,6 +52,36 @@ export function change(part: Partial<LedgerChange> = {}): LedgerChange {
 export function isEmptyChange(c: LedgerChange): boolean {
   return !c.debts.length && !c.transactions.length && !c.transfers.length &&
     !c.deletedDebtIds.size && !c.deletedTransactionIds.size && !c.deletedTransferIds.size;
+}
+
+/** [a] and then [b], as one change. */
+export function plus(a: LedgerChange, b: LedgerChange): LedgerChange {
+  const kept = <T>(items: T[], later: T[], gone: Set<number>, id: (item: T) => number): T[] => {
+    const replaced = new Set<number>(gone);
+    for (const item of later) replaced.add(id(item));
+    return [...items.filter((item) => id(item) === 0 || !replaced.has(id(item))), ...later];
+  };
+  const nextDebtIds = new Set(b.debts.map((d) => d.id));
+  const nextTxIds = new Set(b.transactions.map((t) => t.id));
+  const nextTrIds = new Set(b.transfers.map((t) => t.id));
+  return {
+    debts: kept(a.debts, b.debts, b.deletedDebtIds, (d) => d.id),
+    transactions: kept(a.transactions, b.transactions, b.deletedTransactionIds, (t) => t.id),
+    transfers: kept(a.transfers, b.transfers, b.deletedTransferIds, (t) => t.id),
+    deletedDebtIds: new Set([...a.deletedDebtIds, ...b.deletedDebtIds].filter((id) => !nextDebtIds.has(id))),
+    deletedTransactionIds: new Set([...a.deletedTransactionIds, ...b.deletedTransactionIds].filter((id) => !nextTxIds.has(id))),
+    deletedTransferIds: new Set([...a.deletedTransferIds, ...b.deletedTransferIds].filter((id) => !nextTrIds.has(id)))
+  };
+}
+
+/** The same change with its one new debt under [id], below zero, so it can be put together with others. */
+function numbered(c: LedgerChange, id: number): LedgerChange {
+  return {
+    ...c,
+    debts: c.debts.map((d) => (d.id === 0 ? { ...d, id } : d)),
+    transactions: c.transactions.map((t) => (t.debtId === NEW_DEBT ? { ...t, debtId: id } : t)),
+    transfers: c.transfers.map((t) => (t.debtId === NEW_DEBT ? { ...t, debtId: id } : t))
+  };
 }
 
 /** Everything a debt operation looks at, as it stands before it. */
@@ -72,6 +123,24 @@ export class Ledger {
   }
   isLoan(tx: Transaction): boolean {
     return this.systemKey(tx) === SYSTEM_KEY_DEBT;
+  }
+  /** Everything as it is once [c] is saved. Its new debts have to be numbered below zero. */
+  after(c: LedgerChange): Ledger {
+    const merged = <T>(items: T[], saved: T[], gone: Set<number>, id: (item: T) => number): T[] => {
+      const replaced = new Set<number>(gone);
+      for (const item of saved) {
+        const k = id(item);
+        if (k !== 0) replaced.add(k);
+      }
+      return [...items.filter((item) => !replaced.has(id(item))), ...saved];
+    };
+    return new Ledger(
+      merged(this.debts, c.debts, c.deletedDebtIds, (d) => d.id),
+      merged(this.transactions, c.transactions, c.deletedTransactionIds, (t) => t.id),
+      merged(this.transfers, c.transfers, c.deletedTransferIds, (t) => t.id),
+      this.categories,
+      this.accounts
+    );
   }
   /** What an entry is called: its note, or its category. */
   label(tx: Transaction): string {
@@ -379,6 +448,213 @@ export function editEntry(ledger: Ledger, edited: Transaction, pair: number): Le
     transactions: out,
     deletedTransactionIds: new Set(!wanted && back ? [back.id] : [])
   });
+}
+
+/** Saves [edits] one after the other, each with what is linked to it. */
+export function editEntries(ledger: Ledger, edits: Transaction[], newPair: () => number): LedgerChange {
+  let now = ledger;
+  let total = change();
+  edits.forEach((tx, i) => {
+    const step = numbered(editEntry(now, tx, newPair()), NEW_DEBT - 1 - i);
+    now = now.after(step);
+    total = plus(total, step);
+  });
+  return total;
+}
+
+// ------------------------------------------------------------ repeating debts
+
+/** A daily one left alone for years stops filling in here. */
+const MAX_REPEATS = 1_000;
+
+function repeatDay(rule: DebtRepeat, fromEpochDay: number, n: number): number | null {
+  return nthOccurrence(fromEpochDay, rule.cycle, n);
+}
+
+/**
+ * [debt] coming back every [cycle], [howMany] times with this one (null: no end), or not at all. Set on a debt from
+ * some time ago, it goes on from [today]: the days gone by aren't filled in.
+ */
+export function withRepeat(debt: Debt, cycle: RepeatCycle, howMany: number | null, today: number): Debt {
+  const rule = debt.repeat ?? null;
+  if (cycle === 'NONE' || (howMany != null && howMany <= 1)) {
+    // The first of a series that never went on is a debt like any other.
+    if (!rule) return debt;
+    return { ...debt, repeat: null, inSeries: Boolean(debt.inSeries) && debt.createdEpochDay !== rule.fromEpochDay };
+  }
+  const left = howMany != null ? howMany - 1 : null;
+  if (rule?.cycle === cycle) return { ...debt, repeat: { ...rule, left } };
+  const next = firstOccurrenceIndexAfter(debt.createdEpochDay, cycle, today) ?? 1;
+  return {
+    ...debt,
+    repeat: {
+      cycle,
+      amount: roundToCents(debt.totalAmount),
+      fromEpochDay: debt.createdEpochDay,
+      dueFromEpochDay: debt.dueEpochDay ?? null,
+      count: next - 1,
+      left
+    },
+    inSeries: true
+  };
+}
+
+/** How many are still to come, this one included; null: no end. */
+export function howMany(debt: Debt): number | null {
+  return debt.repeat?.left != null ? debt.repeat.left + 1 : null;
+}
+
+/** The day the next debt of its series is added. */
+export function nextRepeat(debt: Debt): number | null {
+  return debt.repeat ? repeatDay(debt.repeat, debt.repeat.fromEpochDay, debt.repeat.count + 1) : null;
+}
+
+/** The day the last debt of its series is added, when it ends. */
+export function lastRepeat(debt: Debt): number | null {
+  const rule = debt.repeat;
+  if (!rule || rule.left == null) return null;
+  return repeatDay(rule, rule.fromEpochDay, rule.count + rule.left);
+}
+
+/** The days debts of its series are still to be added, later than [after] and no later than [until]. */
+export function repeatDays(debt: Debt, after: number, until: number): number[] {
+  const rule = debt.repeat;
+  if (!rule) return [];
+  const limit = Math.min(rule.left ?? MAX_REPEATS, MAX_REPEATS);
+  const out: number[] = [];
+  for (let i = 0; i < limit; i++) {
+    const day = repeatDay(rule, rule.fromEpochDay, rule.count + 1 + i);
+    if (day == null || day > until) break;
+    if (day > after) out.push(day);
+  }
+  return out;
+}
+
+function dueFrom(debt: Debt, rule: DebtRepeat): DebtRepeat {
+  const due = debt.dueEpochDay;
+  if (due == null) return { ...rule, dueFromEpochDay: null };
+  // How many steps from the rule's first day this debt is; the due date it goes with is that many back.
+  const own = debt.createdEpochDay === rule.fromEpochDay ? 0 : rule.count;
+  const first = repeatDay(rule, due, -own) ?? due;
+  if (repeatDay(rule, first, own) === due) return { ...rule, dueFromEpochDay: first };
+  // No such day that far back (the 31st): count from this debt on instead.
+  return { ...rule, fromEpochDay: debt.createdEpochDay, dueFromEpochDay: due, count: 0 };
+}
+
+/** [edited] as saved over [old]: with 'LATER', the debts after it take its new amount and due date too. */
+export function withLater(old: Debt, edited: Debt, scope: SeriesScope): Debt {
+  const rule = edited.repeat;
+  if (!rule) return edited;
+  // A rhythm just picked already starts from what the debt is now.
+  if (scope === 'THIS' || old.repeat?.cycle !== rule.cycle) return edited;
+  let next = rule;
+  if (!same(edited.totalAmount, old.totalAmount)) next = { ...next, amount: roundToCents(edited.totalAmount) };
+  if ((edited.dueEpochDay ?? null) !== (old.dueEpochDay ?? null)) next = dueFrom(edited, next);
+  return { ...edited, repeat: next };
+}
+
+/** Whether to ask if later debts change too. */
+export function asksScope(old: Debt, edited: Debt): boolean {
+  return !sameDebt(withLater(old, edited, 'LATER'), edited);
+}
+
+/** The debt after [debt] in its series, new and with nothing paid. */
+function nextOf(debt: Debt): Debt | null {
+  const rule = debt.repeat;
+  if (!rule) return null;
+  const n = rule.count + 1;
+  const left = rule.left != null ? rule.left - 1 : null;
+  const createdEpochDay = repeatDay(rule, rule.fromEpochDay, n);
+  if (createdEpochDay == null) return null;
+  return {
+    ...debt,
+    id: 0,
+    totalAmount: rule.amount,
+    paidAmount: 0,
+    isSettled: false,
+    paidBeforeSettle: null,
+    createdEpochDay,
+    dueEpochDay: rule.dueFromEpochDay != null ? repeatDay(rule, rule.dueFromEpochDay, n) : null,
+    repeat: left == null || left > 0 ? { ...rule, count: n, left } : null,
+    inSeries: true
+  };
+}
+
+/** What the money of [debt] was recorded with, again for [next]: its loan entry, or the transfer it was borrowed with. */
+function recordedAgain(ledger: Ledger, debt: Debt, next: Debt): LedgerChange {
+  const exists = (accountId: number | null | undefined) => accountId != null && ledger.accounts.some((a) => a.id === accountId);
+  const now = Date.now();
+  const move = ledger.transfersOf(debt.id)[0];
+  if (move) {
+    if (!exists(move.fromAccountId) || !exists(move.toAccountId)) return change();
+    return change({
+      transfers: [{ ...move, id: 0, amount: next.totalAmount, dateEpochDay: next.createdEpochDay, createdAtMillis: now, debtId: NEW_DEBT }]
+    });
+  }
+  const entry = ledger.originsOf(debt.id).find((t) => ledger.isLoan(t));
+  if (!entry) return change();
+  return change({
+    transactions: [{
+      id: 0,
+      amount: next.totalAmount,
+      note: entry.note,
+      categoryId: entry.categoryId,
+      type: entry.type,
+      dateEpochDay: next.createdEpochDay,
+      createdAtMillis: now,
+      repeatCycle: 'NONE',
+      accountId: exists(entry.accountId) ? entry.accountId : null,
+      debtId: NEW_DEBT,
+      debtPart: 'ORIGIN'
+    }]
+  });
+}
+
+/** A [charge] a repeating entry logs by itself: one a managed account pays for is owed back to it, as [root] was. */
+function charged(ledger: Ledger, root: Transaction, charge: Transaction): LedgerChange {
+  if (root.debtPart !== 'ORIGIN' || root.type !== 'EXPENSE' || ledger.systemKey(root) != null) {
+    return change({ transactions: [charge] });
+  }
+  const held = ledger.accounts.find((a) => a.id === root.accountId && a.isHeld);
+  if (!held) return change({ transactions: [charge] });
+  // Its debt was deleted: still the user's spending, no longer owed.
+  if (root.debtId == null) return change({ transactions: [{ ...charge, debtPart: 'ORIGIN' }] });
+  const series = new Set(
+    ledger.transactions.filter((t) => t.id === root.id || t.templateId === root.id).map((t) => t.debtId).filter((x): x is number => x != null)
+  );
+  const onto = openDebtsTo(ledger.debts, held.id).find((d) => series.has(d.id))?.id ?? null;
+  return spend(ledger, charge, held, onto);
+}
+
+/**
+ * What the app adds by itself up to [today]: the charges of repeating entries, and the debts that come back, each with
+ * what records its money. Every new debt has its own id below zero.
+ */
+export function repeatsDue(ledger: Ledger, today: number): LedgerChange {
+  let now = ledger;
+  let total = change();
+  let newest = NEW_DEBT;
+  const add = (step: LedgerChange) => {
+    now = now.after(step);
+    total = plus(total, step);
+  };
+  const charges = findDueRecurringInstances(ledger.transactions, today).sort((a, b) => a.dateEpochDay - b.dateEpochDay);
+  const roots = new Map(ledger.transactions.filter((t) => t.repeatCycle !== 'NONE').map((t) => [t.id, t]));
+  for (const charge of charges) {
+    const root = roots.get(charge.templateId!);
+    if (root) add(numbered(charged(now, root, charge), --newest));
+  }
+  for (const first of ledger.debts.filter((d) => d.repeat != null)) {
+    let last = first;
+    for (let i = 0; i < MAX_REPEATS; i++) {
+      const next = nextOf(last);
+      if (!next || next.createdEpochDay > today) break;
+      const id = --newest;
+      add(numbered({ ...recordedAgain(now, last, next), debts: [{ ...last, repeat: null }, next] }, id));
+      last = { ...next, id };
+    }
+  }
+  return total;
 }
 
 /** What puts [c] back as it was in [ledger], for Undo after a delete. */

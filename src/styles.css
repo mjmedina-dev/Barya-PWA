@@ -293,6 +293,7 @@ select,
 textarea {
   font-family: inherit;
   color: inherit;
+  touch-action: manipulation;
 }
 
 button {
@@ -412,6 +413,7 @@ button {
   border-radius: 999px;
   background: var(--seg-active);
   pointer-events: none;
+  will-change: transform;
   transition: transform 0.42s cubic-bezier(0.3, 1.25, 0.55, 1), width 0.42s cubic-bezier(0.3, 1.25, 0.55, 1);
 }
 
@@ -460,6 +462,7 @@ button {
   border: 1px solid var(--popover-border);
   box-shadow: var(--popover-shadow);
   padding: 6px 0;
+  will-change: transform, opacity;
   /* spring(dampingRatio 0.78, stiffness 520) from 80%, out of the control that opened it */
   animation: popIn 0.3s cubic-bezier(0.32, 1.25, 0.6, 1);
 }
@@ -497,6 +500,7 @@ button {
   width: 100%;
   border-radius: 22px;
   background: var(--settings-bg);
+  contain: layout style;
 }
 
 /* DimeSheet: Floating Inset 38dp Rounded Card with 8dp screen margins! */
@@ -525,9 +529,11 @@ button {
   border-radius: 38px;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+  will-change: transform, opacity;
   animation: sheetSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -558,6 +564,7 @@ button {
   border-radius: 999px;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  will-change: transform;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .dime-toggle.checked .dime-toggle-thumb {
@@ -657,6 +664,7 @@ button {
   border-radius: 22px;
   background: var(--form-surface);
   overflow: hidden;
+  contain: layout style;
 }
 
 .dime-form-row {
@@ -788,6 +796,7 @@ button {
   background: var(--settings-bg);
   border-radius: 24px;
   padding: 2px 0;
+  contain: layout style;
 }
 .dime-settings-footer {
   padding: 8px 16px 0;
@@ -804,6 +813,7 @@ button {
   align-items: center;
   gap: 12px;
   text-align: left;
+  contain: layout style;
 }
 .dime-settings-row:disabled {
   opacity: 0.4;
@@ -833,6 +843,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  contain: layout style;
 }
 .dime-day-header-row {
   display: flex;
@@ -862,6 +873,7 @@ button {
   padding: 8px 10px;
   border-radius: 14px;
   text-align: left;
+  contain: layout style;
   transition: transform 0.15s cubic-bezier(0.2, 0.9, 0.3, 1), background-color 0.12s ease;
 }
 .dime-tx-row:active {
@@ -873,6 +885,8 @@ button {
   display: flex;
   gap: 8px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
 }
 .hscroll::-webkit-scrollbar {
@@ -904,6 +918,7 @@ button {
   align-items: center;
   justify-content: space-between;
   box-shadow: 0 3px 6px rgba(0, 0, 0, 0.16), 0 1px 3px rgba(0, 0, 0, 0.12);
+  will-change: transform, opacity;
   animation: snackIn 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .dime-snackbar > span {
@@ -952,6 +967,7 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
+  will-change: transform, opacity;
   animation: sheetSlideUp 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1088,6 +1104,7 @@ input:focus-visible {
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
@@ -1099,6 +1116,7 @@ input:focus-visible {
   height: 100%;
   overflow-x: hidden;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   scroll-snap-align: start;
   scroll-snap-stop: always;
   overscroll-behavior-y: contain;

@@ -8,7 +8,7 @@ Read this first. It explains what the app does, where everything is, and what mu
 - **Stack:** React 19, TypeScript, Vite, `vite-plugin-pwa`. Plain CSS. No router, no state library, no UI library.
 - **No server.** Everything is saved in the browser.
 - **Sister project:** `../barya-main` is the Android app and **the one to follow**. This app copies its screens, words and money rules.
-- **How far it follows:** `APP_VERSION` in `src/labels.ts` says which Android version this matches. Compare it with `versionName` in `../barya-main/app/build.gradle.kts` before starting work. On 2026-12-26 this app matched 25.21.11.13, plus adding an expense to an open debt, which Android had but hadn't released yet.
+- **How far it follows:** `APP_VERSION` in `src/labels.ts` says which Android version this matches. Compare it with `versionName` in `../barya-main/app/build.gradle.kts` before starting work. On 2026-12-26 this app matched 25.21.11.14.
 
 ## Find code fast
 
@@ -51,8 +51,9 @@ Paths are under `src/`.
 | Tabs, lock timing, opening from a notification or shortcut (`?open=...`) | `App.tsx` |
 | Any action (save, delete, move money, back up) | `store.tsx` |
 | Data types, currencies, default settings and categories | `types.ts` |
-| Dates, money text, budgets, insights, repeating entries, CSV | `analytics.ts` |
-| Debts and the entries linked to them | `debtLedger.ts` |
+| Dates, money text, budgets, insights, repeating entries, quick-add suggestions, CSV | `analytics.ts` |
+| Repeating series editing and handoff (`SeriesScope`, root handoff) | `series.ts` |
+| Debts, repeating debts, and the entries linked to them | `debtLedger.ts` |
 | Saving and loading | `db.ts` |
 | Backup file | `backup.ts` |
 | Reminders | `reminders.ts`, `../public/notification-click.js` |
@@ -88,8 +89,9 @@ The same as on Android. `../barya-main/AGENTS.md` explains them.
 - Round with `roundToCents`. Dates are epoch days, not timestamps.
 - An account's saved balance is its **starting** balance. The store adds what has moved since.
 - Decide what counts as the user's own spending with `isOwnEntry` only.
-- A debt and its entries change together, through `debtLedger.ts`.
-- Backups must open in both apps (`barya-backup`, format 3).
+- A debt and its entries change together, through `debtLedger.ts` (including repeating debts and repeating managed-account charges via `repeatsDue`).
+- Repeating entries and series handoff go through `series.ts` (`SeriesScope`: `'THIS' | 'LATER'`).
+- Backups must open in both apps (`barya-backup`, format 3 or 4: writes format 4 only when a debt repeats or a budget/entry is `TWICE_MONTHLY`, else format 3; reads 1..4).
 
 ## Recipes
 

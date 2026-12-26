@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { biometricAvailable, enrollBiometric } from '../biometric';
 import { notificationsSupported, requestNotifications } from '../reminders';
 import { DimeIcon, IconName } from '../icons';
@@ -153,9 +153,13 @@ function ChoiceDialog<T extends string | number | boolean>({ title, options, sel
 const CurrencyDialog: React.FC<{ selected: string; onSelect: (code: string) => void; onDismiss: () => void }> = ({ selected, onSelect, onDismiss }) => {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const shown = [...CURRENCIES]
-    .sort((a, b) => Number(b.code === selected) - Number(a.code === selected))
-    .filter((c) => c.code.toLowerCase().includes(q) || c.name.toLowerCase().includes(q));
+  const shown = useMemo(
+    () =>
+      [...CURRENCIES]
+        .sort((a, b) => Number(b.code === selected) - Number(a.code === selected))
+        .filter((c) => c.code.toLowerCase().includes(q) || c.name.toLowerCase().includes(q)),
+    [selected, q]
+  );
   return (
     <DimeAlertDialog title="Currency" onDismiss={onDismiss} confirmLabel="Done" onConfirm={onDismiss}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -176,75 +180,143 @@ const CurrencyDialog: React.FC<{ selected: string; onSelect: (code: string) => v
   );
 };
 
-const PinField: React.FC<{ label: string; value: string; onChange: (v: string) => void }> = ({ label, value, onChange }) => (
+const PinField: React.FC<{ label: string; value: string; disabled?: boolean; onChange: (v: string) => void; onSubmit?: () => void }> = ({ label, value, disabled, onChange, onSubmit }) => (
   <input
     className="dime-textfield pin-field"
-    type="text"
+    type="password"
     inputMode="numeric"
     pattern="[0-9]*"
     autoComplete="off"
     placeholder={label}
     aria-label={label}
+    disabled={disabled}
     value={value}
-    onChange={(e) => /^\d{0,4}$/.test(e.target.value) && onChange(e.target.value)}
+    onKeyDown={(e) => { if (e.key === 'Enter' && value.length === 4 && onSubmit) onSubmit(); }}
+    onChange={(e) => !disabled && /^\d{0,4}$/.test(e.target.value) && onChange(e.target.value)}
   />
 );
 
-const PasscodeDialog: React.FC<{ onDismiss: () => void }> = ({ onDismiss }) => {
-  const { settings, updateSettings } = useBarya();
-  const hasPin = settings.passcode !== '';
-  const [verified, setVerified] = useState(!hasPin);
+/**
+ * Sets a 4-digit PIN; when there is one already ([current], its hash), it's asked for first and can be turned off.
+ * A new PIN is typed twice: it's hidden and can't be reset, so one slip would lock the user out for good.
+ */
+export const PinDialog: React.FC<{
+  title: string;
+  message: string;
+  saveLabel: string;
+  current?: string;
+  onTurnOff?: () => void;
+  onDismiss: () => void;
+  onSave: (hashed: string) => void;
+}> = ({ title, message, saveLabel, current = '', onTurnOff, onDismiss, onSave }) => {
+  const [verified, setVerified] = useState(!current);
+  const [chosen, setChosen] = useState<string | null>(null);
   const [pin, setPin] = useState('');
-  const [wrong, setWrong] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const confirm = async () => {
-    setBusy(true);
+  const next = async () => {
+    if (pin.length !== 4 || busy) return;
+    const typed = pin;
     if (!verified) {
-      const ok = await verifyPin(pin, settings.passcode);
+      setBusy(true);
+      const ok = await verifyPin(typed, current);
       setVerified(ok);
-      setWrong(!ok);
+      setError(ok ? null : 'Incorrect PIN. Try again.');
       setPin('');
       setBusy(false);
       return;
     }
-    const passcode = await hashPin(pin);
-    updateSettings((s) => ({ ...s, passcode }));
-    onDismiss();
+    if (chosen == null) {
+      setChosen(typed);
+      setError(null);
+      setPin('');
+      return;
+    }
+    if (chosen !== typed) {
+      setChosen(null);
+      setError("The PINs don't match. Try again.");
+      setPin('');
+      return;
+    }
+    setBusy(true);
+    const hashed = await hashPin(typed);
+    onSave(hashed);
   };
+
+  const dialogTitle = !verified ? 'Verify Current PIN' : chosen == null ? title : 'Confirm PIN';
+  const prompt = error ?? (!verified ? 'Enter your current 4-digit PIN to change or turn off App Lock.' : chosen == null ? message : 'Enter the same PIN again.');
+  const fieldLabel = !verified ? 'Current 4-Digit PIN' : chosen == null ? 'New PIN' : 'Confirm PIN';
+  const confirmLabel = !verified ? (busy ? 'Checking…' : 'Continue') : chosen == null ? 'Continue' : busy ? 'Saving…' : saveLabel;
 
   return (
     <DimeAlertDialog
-      title={!hasPin ? 'Set 4-Digit PIN' : verified ? 'Update or Remove PIN' : 'Verify Current PIN'}
+      title={dialogTitle}
       onDismiss={onDismiss}
       dismissLabel="Cancel"
-      confirmLabel={verified ? (busy ? 'Saving…' : 'Save PIN') : busy ? 'Checking…' : 'Continue'}
+      confirmLabel={confirmLabel}
       confirmDisabled={pin.length !== 4 || busy}
-      onConfirm={() => void confirm()}
+      onConfirm={() => void next()}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-        <span style={{ fontSize: 15, fontWeight: 500, color: wrong && !verified ? 'var(--alert-red)' : 'var(--subtitle-text)' }}>
-          {verified
-            ? 'Protect your logs, budgets, and debts when opening Barya.'
-            : wrong
-              ? 'Incorrect PIN. Try again.'
-              : 'Enter your current 4-digit PIN to change or turn off App Lock.'}
+        <span aria-live="polite" style={{ fontSize: 15, fontWeight: 500, color: error ? 'var(--alert-red)' : 'var(--subtitle-text)' }}>
+          {prompt}
         </span>
-        <PinField label={verified ? '4-Digit PIN' : 'Current 4-Digit PIN'} value={pin} onChange={(v) => { setPin(v); setWrong(false); }} />
-        {verified && hasPin && (
-          <button
-            type="button"
-            className="dime-btn glass"
-            style={{ color: 'var(--alert-red)' }}
-            onClick={() => {
-              clearPinFailures();
-              updateSettings((s) => ({ ...s, passcode: '', biometricUnlock: false }));
-              onDismiss();
-            }}
-          >
+        <PinField label={fieldLabel} value={pin} disabled={busy} onChange={(v) => { setPin(v); setError(null); }} onSubmit={() => void next()} />
+        {verified && (
+          <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--primary-text)' }}>
+            A forgotten PIN can&apos;t be recovered or reset.
+          </span>
+        )}
+        {verified && chosen == null && onTurnOff && (
+          <button type="button" className="dime-btn glass" style={{ color: 'var(--alert-red)' }} onClick={onTurnOff}>
             Turn Off PIN
           </button>
         )}
+      </div>
+    </DimeAlertDialog>
+  );
+};
+
+const DeleteCategoryDialog: React.FC<{
+  category: Category;
+  entries: number;
+  others: Category[];
+  onDismiss: () => void;
+  onDelete: (moveToId: number | null) => void;
+}> = ({ category, entries, others, onDismiss, onDelete }) => {
+  const [moveTo, setMoveTo] = useState<number | null>(null);
+  if (others.length === 0) {
+    return (
+      <DimeAlertDialog title="Last Category" onDismiss={onDismiss} confirmLabel="OK" onConfirm={onDismiss}>
+        &quot;{category.name}&quot; can&apos;t be deleted. It&apos;s the only {category.type === 'EXPENSE' ? 'expense' : 'income'} category left, and every entry needs one. Add another first.
+      </DimeAlertDialog>
+    );
+  }
+  const message = `"${category.name}" will be deleted, along with any budget set for it. This can't be undone.`;
+  if (entries === 0) {
+    return <DeleteDialog title="Delete Category?" message={message} onDismiss={onDismiss} onDelete={() => onDelete(null)} />;
+  }
+  return (
+    <DimeAlertDialog
+      title="Delete Category?"
+      onDismiss={onDismiss}
+      dismissLabel="Cancel"
+      confirmLabel="Delete"
+      confirmDisabled={moveTo == null}
+      destructive
+      onConfirm={() => onDelete(moveTo)}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <div>{message}</div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ padding: '0 16px 4px', fontSize: 15, fontWeight: 600, color: 'var(--primary-text)' }}>
+            Move {entries} {entries === 1 ? 'entry' : 'entries'} to…
+          </div>
+          {others.map((other) => (
+            <ChoiceRow key={other.id} label={`${other.emoji} ${other.name}`} selected={other.id === moveTo} onClick={() => setMoveTo(other.id)} />
+          ))}
+        </div>
       </div>
     </DimeAlertDialog>
   );
@@ -311,13 +383,13 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
     buildBackupJson, markBackupDone, buildCsv, restoreBackupJson, clearAllData,
     addCategory, updateCategory, deleteCategory, showToast
   } = useBarya();
-  const [page, setPage] = useState<'ROOT' | 'CATEGORIES'>('ROOT');
+  const [page, setPage] = useState<'ROOT' | 'CATEGORIES' | 'ADVANCED'>('ROOT');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [newCurrency, setNewCurrency] = useState<string | null>(null);
   const [type, setType] = useState<TransactionType>('EXPENSE');
   const [editing, setEditing] = useState<Category | null>(null);
   const [deleting, setDeleting] = useState<Category | null>(null);
-  const [inUse, setInUse] = useState<string | null>(null);
+  const [notDeleted, setNotDeleted] = useState<string | null>(null);
   const [canUseBiometrics, setCanUseBiometrics] = useState(false);
   useEffect(() => { void biometricAvailable().then(setCanUseBiometrics); }, []);
   /** Turns a notification on, asking for permission first; turned back off when the browser says no. */
@@ -412,26 +484,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
             <Divider />
             <Row icon="ic_sf_theme" badge="indigo" title="Theme" value={THEMES.find(([k]) => k === settings.themeMode)![1]} onClick={() => setDialog('theme')} />
             <Divider />
-            <Row icon="ic_sf_font" badge="magenta" title="Font" value={FONTS.find(([k]) => k === settings.appFont)![2]} onClick={() => setDialog('font')} />
-            <Divider />
-            <Row icon="ic_calendar" badge="apricot" title="First Day of Week" value={settings.startWeekOnMonday ? 'Monday' : 'Sunday'} onClick={() => setDialog('week')} />
-            {'vibrate' in navigator && (
-              <>
-                <Divider />
-                <ToggleRow icon="ic_sf_haptics" badge="coral" title="Haptic Feedback" checked={settings.hapticsEnabled} onChange={set('hapticsEnabled')} />
-              </>
-            )}
-          </Section>
-          <Section title="Entries" footer="Income Raises Budget adds the income you receive to your overall budget.">
-            <Row icon="ic_sf_keyboard" badge="salmon" title="Number Keypad" value={NUMBER_ENTRY.find(([k]) => k === settings.numberEntryMode)![2]} onClick={() => setDialog('numbers')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_calculator" badge="blue" title="Calculator in Keypad" checked={settings.showCalculator} onChange={set('showCalculator')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_plusminus" badge="coral" title="Show +/- Signs" checked={settings.showPlusMinusSign} onChange={set('showPlusMinusSign')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_sun" badge="ocean" title="Show Upcoming Entries" checked={settings.showUpcomingLogs} onChange={set('showUpcomingLogs')} />
-            <Divider />
-            <ToggleRow icon="ic_dime_budget" badge="leaf" title="Income Raises Budget" checked={settings.incomeAddsToBudget} onChange={set('incomeAddsToBudget')} />
+            <Row icon="tab_settings" badge="periwinkle" title="Advanced" onClick={() => open('ADVANCED')} />
           </Section>
           <Section title="Reminders" footer="Budget Alerts come at 50%, 80% and 100% of a budget. Bill Reminders come the day before a bill is due.">
             <ToggleRow icon="ic_sf_bell" badge="salmon" title="Daily Reminder" checked={settings.reminderEnabled} onChange={notify('reminderEnabled')} />
@@ -509,15 +562,15 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
                 <div className="row" style={{ padding: '0 16px', minHeight: 60 }}>
                   <button
                     type="button"
-                    disabled={c.isDefault}
+                    disabled={c.systemKey != null}
                     className="row"
-                    style={{ flex: 1, minWidth: 0, gap: 12, padding: '12px 0', textAlign: 'left', color: 'var(--primary-text)', cursor: c.isDefault ? 'default' : 'pointer' }}
+                    style={{ flex: 1, minWidth: 0, gap: 12, padding: '12px 0', textAlign: 'left', color: 'var(--primary-text)', cursor: c.systemKey != null ? 'default' : 'pointer' }}
                     onClick={() => setEditing(c)}
                   >
                     <CategoryEmojiTile emoji={c.emoji} colorHex={c.colorHex} size={36} />
                     <span className="ellipsis" style={{ fontSize: 17, fontWeight: 500 }}>{c.name}</span>
                   </button>
-                  {c.isDefault ? (
+                  {c.systemKey != null ? (
                     <span style={{ fontSize: 15, color: 'var(--subtitle-text)' }}>Default</span>
                   ) : (
                     <button type="button" aria-label={`Delete ${c.name}`} onClick={() => setDeleting(c)} style={{ width: 48, height: 48, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -527,6 +580,34 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
                 </div>
               </React.Fragment>
             ))}
+          </Section>
+        </div>
+      )}
+
+      {page === 'ADVANCED' && (
+        <div className="settings-page">
+          {header('Advanced')}
+          <Section title="General">
+            <Row icon="ic_sf_font" badge="magenta" title="Font" value={FONTS.find(([k]) => k === settings.appFont)![2]} onClick={() => setDialog('font')} />
+            <Divider />
+            <Row icon="ic_calendar" badge="apricot" title="First Day of Week" value={settings.startWeekOnMonday ? 'Monday' : 'Sunday'} onClick={() => setDialog('week')} />
+            {'vibrate' in navigator && (
+              <>
+                <Divider />
+                <ToggleRow icon="ic_sf_haptics" badge="coral" title="Haptic Feedback" checked={settings.hapticsEnabled} onChange={set('hapticsEnabled')} />
+              </>
+            )}
+          </Section>
+          <Section title="Entries" footer="Income Raises Budget adds the income you receive to your overall budget.">
+            <Row icon="ic_sf_keyboard" badge="salmon" title="Number Keypad" value={NUMBER_ENTRY.find(([k]) => k === settings.numberEntryMode)![2]} onClick={() => setDialog('numbers')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_calculator" badge="blue" title="Calculator in Keypad" checked={settings.showCalculator} onChange={set('showCalculator')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_plusminus" badge="coral" title="Show +/- Signs" checked={settings.showPlusMinusSign} onChange={set('showPlusMinusSign')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_sun" badge="ocean" title="Show Upcoming Entries" checked={settings.showUpcomingLogs} onChange={set('showUpcomingLogs')} />
+            <Divider />
+            <ToggleRow icon="ic_dime_budget" badge="leaf" title="Income Raises Budget" checked={settings.incomeAddsToBudget} onChange={set('incomeAddsToBudget')} />
           </Section>
         </div>
       )}
@@ -574,7 +655,24 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
       {dialog === 'numbers' && <ChoiceDialog title="Number Entry" options={NUMBER_ENTRY.map(([k, l]) => [k, l])} selected={settings.numberEntryMode} onSelect={set('numberEntryMode')} onDismiss={close} />}
       {dialog === 'week' && <ChoiceDialog title="First Day of Week" options={[[false, 'Sunday'], [true, 'Monday']]} selected={settings.startWeekOnMonday} onSelect={set('startWeekOnMonday')} onDismiss={close} />}
       {dialog === 'autoLock' && <ChoiceDialog title="Lock After" options={AUTO_LOCK} selected={settings.autoLockSeconds} onSelect={set('autoLockSeconds')} onDismiss={close} />}
-      {dialog === 'pin' && <PasscodeDialog onDismiss={close} />}
+      {dialog === 'pin' && (
+        <PinDialog
+          title={settings.passcode ? 'Update or Remove PIN' : 'Set 4-Digit PIN'}
+          message="Protect your logs, budgets, and debts when opening Barya."
+          saveLabel="Save PIN"
+          current={settings.passcode}
+          onTurnOff={settings.passcode ? () => {
+            clearPinFailures();
+            updateSettings((s) => ({ ...s, passcode: '', biometricUnlock: false }));
+            close();
+          } : undefined}
+          onDismiss={close}
+          onSave={(passcode) => {
+            updateSettings((s) => ({ ...s, passcode }));
+            close();
+          }}
+        />
+      )}
       {dialog === 'erase' && (
         <DeleteDialog
           title="Erase All Data?"
@@ -611,21 +709,25 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () 
         <NewCategoryDialog initialType={type} onDismiss={close} onSave={(c) => { setType(c.type); addCategory(c); close(); }} />
       )}
       {editing && (
-        <NewCategoryDialog initialType={editing.type} editing={editing} onDismiss={() => setEditing(null)} onSave={(c) => { updateCategory({ ...c, id: editing.id }); setEditing(null); }} />
+        <NewCategoryDialog initialType={editing.type} editing={editing} onDismiss={() => setEditing(null)} onSave={(c) => { updateCategory({ ...c, id: editing.id, isDefault: false, systemKey: editing.systemKey }); setEditing(null); }} />
       )}
       {deleting && (
-        <DeleteDialog
-          title="Delete Category?"
-          message={`"${deleting.name}" will be removed. This can't be undone.`}
+        <DeleteCategoryDialog
+          category={deleting}
+          entries={transactions.filter((t) => t.categoryId === deleting.id).length}
+          others={categories.filter((c) => c.type === deleting.type && !c.systemKey && c.id !== deleting.id)}
           onDismiss={() => setDeleting(null)}
-          onDelete={() => {
-            if (!deleteCategory(deleting.id)) setInUse(`'${deleting.name}' cannot be deleted because it is used by existing transactions.`);
+          onDelete={(moveToId) => {
+            const target = deleting;
             setDeleting(null);
+            if (!deleteCategory(target.id, moveToId)) setNotDeleted(target.name);
           }}
         />
       )}
-      {inUse && (
-        <DimeAlertDialog title="Category in Use" onDismiss={() => setInUse(null)} confirmLabel="OK" onConfirm={() => setInUse(null)}>{inUse}</DimeAlertDialog>
+      {notDeleted && (
+        <DimeAlertDialog title="Category Not Deleted" onDismiss={() => setNotDeleted(null)} confirmLabel="OK" onConfirm={() => setNotDeleted(null)}>
+          &quot;{notDeleted}&quot; couldn&apos;t be deleted, and nothing was changed. Try again.
+        </DimeAlertDialog>
       )}
     </div>
   );

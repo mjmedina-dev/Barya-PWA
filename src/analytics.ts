@@ -17,8 +17,11 @@ import {
   TimePeriod,
   Transaction,
   TransactionType,
-  Transfer
+  Transfer,
+  UsualEntry
 } from './types';
+import { REPEAT_SHORT } from './labels';
+import { repeatDays } from './debtLedger';
 
 // ---- LocalDate <-> EpochDay helpers (timezone-safe UTC noon math) ----
 
@@ -166,6 +169,17 @@ export function formatOrdinalDay(day: number): string {
   const mod100 = day % 100;
   const suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][day % 10] ?? 'th';
   return `${day}${suffix}`;
+}
+
+/** The first of the two days of a twice-monthly rhythm that [dayOfMonth] is one of. */
+export function firstOfTwo(dayOfMonth: number): number {
+  return Math.max(1, Math.min(15, dayOfMonth > 15 ? dayOfMonth - 15 : dayOfMonth));
+}
+
+/** The two days of a twice-monthly rhythm by its first one: 15 as "15th & 30th". */
+export function twiceMonthlyLabel(day: number): string {
+  const d = Math.max(1, Math.min(15, day));
+  return `${formatOrdinalDay(d)} & ${formatOrdinalDay(d + 15)}`;
 }
 
 // ---- Calculator ----
@@ -421,6 +435,7 @@ export function calculateSparklinePoints(periodTransactions: Transaction[], mode
   if (mode === 'TOTAL_INCOME') {
     return sortedDays.map((d) => byDay.get(d)!.filter((t) => t.type === 'INCOME').reduce((s, t) => s + t.amount, 0)).filter((v) => v > 0);
   }
+  // NET_TOTAL and LEFT_TODAY
   let running = 0;
   return sortedDays.map((d) => {
     running += byDay.get(d)!.reduce((s, t) => s + (t.type === 'INCOME' ? t.amount : -t.amount), 0);
@@ -474,6 +489,19 @@ export function budgetCycleRange(
       return [end - 6, end];
     }
   }
+  if (period === 'TWICE_MONTHLY') {
+    const day = Math.max(1, Math.min(15, cycleDay ?? 15));
+    const { year, month } = epochDayToYmd(referenceDay);
+    const first = ymdToEpochDay(year, month, day);
+    const second = clampedDayOfMonth(year, month, day + 15);
+    if (referenceDay < first) {
+      const prevYm = month === 1 ? { y: year - 1, m: 12 } : { y: year, m: month - 1 };
+      return [clampedDayOfMonth(prevYm.y, prevYm.m, day + 15), first - 1];
+    }
+    if (referenceDay < second) return [first, second - 1];
+    const nextYm = month === 12 ? { y: year + 1, m: 1 } : { y: year, m: month + 1 };
+    return [second, ymdToEpochDay(nextYm.y, nextYm.m, day) - 1];
+  }
   // MONTHLY
   const desired = Math.max(1, Math.min(31, cycleDay ?? (cycleAnchor === 'STARTS_ON' ? 1 : 31)));
   const { year, month } = epochDayToYmd(referenceDay);
@@ -515,39 +543,71 @@ export function calculateBudgetStatus(
     budget.customStartEpochDay
   );
 
-  const inCycle = allTransactions.filter((tx) => {
+  const counts = (tx: Transaction): boolean => {
     if (tx.type !== 'EXPENSE') return false;
-    if (tx.dateEpochDay < start || tx.dateEpochDay > end) return false;
     if (budget.sourceAccountId != null && tx.accountId !== budget.sourceAccountId) return false;
     // Managed money and hidden accounts are never the user's spending.
-    if (categoriesById.get(tx.categoryId)?.systemKey === SYSTEM_KEY_HELD) return false;
+    const key = categoriesById.get(tx.categoryId)?.systemKey;
+    if (key === SYSTEM_KEY_HELD) return false;
     if (tx.accountId != null && hiddenAccountIds.has(tx.accountId) && !isBorrowedSpending(tx, categoriesById)) return false;
     if (budget.categoryId != null) return tx.categoryId === budget.categoryId;
-    return categoriesById.get(tx.categoryId)?.systemKey !== SYSTEM_KEY_DEBT;
-  });
+    return key !== SYSTEM_KEY_DEBT;
+  };
 
-  const txSpent = inCycle.filter((t) => t.dateEpochDay <= referenceDay).reduce((s, t) => s + t.amount, 0);
-  const scheduled = inCycle.filter((t) => t.dateEpochDay > referenceDay).reduce((s, t) => s + t.amount, 0);
+  let txSpent = 0;
+  let spentToday = 0;
+  // Still to come: entries dated ahead, and the charges repeating ones will log by themselves.
+  let coming = 0;
+  for (const tx of allTransactions) {
+    const inCycle = tx.dateEpochDay >= start && tx.dateEpochDay <= end;
+    const repeats = tx.repeatCycle !== 'NONE' && tx.templateId == null && tx.dateEpochDay <= end;
+    if ((!inCycle && !repeats) || !counts(tx)) continue;
+    if (inCycle) {
+      if (tx.dateEpochDay <= referenceDay) txSpent += tx.amount;
+      else coming += tx.amount;
+      if (tx.dateEpochDay === referenceDay) spentToday += tx.amount;
+    }
+    if (repeats) {
+      const after = Math.max(referenceDay, start - 1, tx.lastGeneratedEpochDay ?? -Infinity);
+      coming += recurringDatesBetween(tx, after, end).length * tx.amount;
+    }
+  }
 
-  // A budget on one account counts only what was lent from it.
-  const lentFromIt = budget.sourceAccountId != null
-    ? new Set(allTransactions.filter((t) => t.debtPart === 'ORIGIN' && t.accountId === budget.sourceAccountId).map((t) => t.debtId))
-    : null;
-  const lentOut =
-    budget.categoryId == null
-      ? allDebts
-          .filter(
-            (d) =>
-              (!lentFromIt || lentFromIt.has(d.id)) &&
-              d.direction === 'OWED_TO_ME' &&
-              !d.isSettled &&
-              Math.max(0, d.totalAmount - d.paidAmount) > 0.005 &&
-              d.createdEpochDay >= start &&
-              d.createdEpochDay <= Math.min(end, referenceDay)
-          )
-          .reduce((s, d) => s + Math.max(0, d.totalAmount - d.paidAmount), 0)
-      : 0;
+  let lentOut = 0;
+  if (budget.categoryId == null) {
+    // A budget on one account counts only what was lent from it.
+    const lentFromIt = budget.sourceAccountId != null
+      ? new Set(allTransactions.filter((t) => t.debtPart === 'ORIGIN' && t.accountId === budget.sourceAccountId).map((t) => t.debtId))
+      : null;
+    // One of a repeating series may be what is due rather than money lent: it counts when it was logged leaving.
+    let logged: Set<number | null | undefined> | null = null;
+    const isLogged = (id: number) => {
+      if (!logged) logged = new Set(allTransactions.filter((t) => t.debtPart === 'ORIGIN').map((t) => t.debtId));
+      return logged.has(id);
+    };
+    const lent = allDebts.filter(
+      (d) =>
+        d.direction === 'OWED_TO_ME' &&
+        (!lentFromIt || lentFromIt.has(d.id)) &&
+        (!d.inSeries || isLogged(d.id))
+    );
+    for (const d of lent) {
+      if (d.repeat) {
+        coming += repeatDays(d, Math.max(referenceDay, start - 1), end).length * d.repeat.amount;
+      }
+    }
+    const unpaid = lent.filter(
+      (d) =>
+        !d.isSettled &&
+        debtRemaining(d) > 0.005 &&
+        d.createdEpochDay >= start &&
+        d.createdEpochDay <= Math.min(end, referenceDay)
+    );
+    spentToday += unpaid.filter((d) => d.createdEpochDay === referenceDay).reduce((s, d) => s + debtRemaining(d), 0);
+    lentOut = unpaid.reduce((s, d) => s + debtRemaining(d), 0);
+  }
 
+  const scheduled = roundToCents(coming);
   const spent = txSpent + lentOut;
 
   const addedIncome =
@@ -571,7 +631,10 @@ export function calculateBudgetStatus(
   const elapsedDays = notStarted ? 0 : Math.max(1, Math.min(totalDays, referenceDay - start + 1));
   const elapsedPeriodRatio = Math.max(0, Math.min(1, elapsedDays / totalDays));
   const daysRemainingInPeriod = Math.max(1, end - (notStarted ? start : referenceDay) + 1);
-  const dailySafeAllowance = remaining > 0 ? remaining / daysRemainingInPeriod : 0;
+  // What's still to come is set aside first, so a day's share is never money a bill will need.
+  const dailySafeAllowance = Math.max(0, remaining - scheduled) / daysRemainingInPeriod;
+  // Today's share as it stood this morning, less what today took.
+  const leftToday = roundToCents(Math.max(0, remaining - scheduled + spentToday) / daysRemainingInPeriod - spentToday);
   const progressRatio = limit > 0 ? spent / limit : 0;
 
   return {
@@ -591,7 +654,8 @@ export function calculateBudgetStatus(
     scheduled,
     lentOut,
     addedIncome,
-    notStarted
+    notStarted,
+    leftToday
   };
 }
 
@@ -650,32 +714,75 @@ export function nthOccurrence(startEpochDay: number, cycle: RepeatCycle, n: numb
   if (cycle === 'NONE') return n === 0 ? startEpochDay : null;
   if (cycle === 'DAILY') return startEpochDay + n;
   if (cycle === 'WEEKLY') return startEpochDay + n * 7;
+  if (cycle === 'TWICE_MONTHLY') {
+    if (n === 0) return startEpochDay;
+    const { year, month, day } = epochDayToYmd(startEpochDay);
+    const first = firstOfTwo(day);
+    const half = n + (day > 15 ? 1 : 0);
+    const monthOffset = Math.floor(half / 2);
+    const rem = ((half % 2) + 2) % 2;
+    const total = year * 12 + (month - 1) + monthOffset;
+    const ny = Math.floor(total / 12);
+    const nm = ((total % 12) + 12) % 12 + 1;
+    return clampedDayOfMonth(ny, nm, rem === 1 ? first + 15 : first);
+  }
   if (cycle === 'MONTHLY') return addMonthsEpochDay(startEpochDay, n);
   return addYearsEpochDay(startEpochDay, n);
 }
 
-export function nextRecurringDate(root: Transaction, afterEpochDay: number): number | null {
-  if (root.repeatCycle === 'NONE') return null;
+/** Smallest n >= 1 whose occurrence is strictly after [afterEpochDay]. O(1), no iteration from the start. */
+export function firstOccurrenceIndexAfter(startEpochDay: number, cycle: RepeatCycle, afterEpochDay: number): number | null {
+  if (cycle === 'NONE') return null;
+  if (afterEpochDay < startEpochDay) return 1;
   let n = 1;
-  if (afterEpochDay >= root.dateEpochDay) {
-    if (root.repeatCycle === 'DAILY') n = Math.max(1, afterEpochDay - root.dateEpochDay + 1);
-    else if (root.repeatCycle === 'WEEKLY') n = Math.max(1, Math.floor((afterEpochDay - root.dateEpochDay) / 7) + 1);
-    else if (root.repeatCycle === 'MONTHLY') {
-      const s = epochDayToYmd(root.dateEpochDay);
-      const a = epochDayToYmd(afterEpochDay);
-      n = Math.max(1, (a.year - s.year) * 12 + (a.month - s.month));
-    } else {
-      n = Math.max(1, epochDayToYmd(afterEpochDay).year - epochDayToYmd(root.dateEpochDay).year);
-    }
-    while (n > 1 && (nthOccurrence(root.dateEpochDay, root.repeatCycle, n - 1) ?? 0) > afterEpochDay) n--;
-    while ((nthOccurrence(root.dateEpochDay, root.repeatCycle, n) ?? Infinity) <= afterEpochDay) n++;
+  if (cycle === 'DAILY') n = afterEpochDay - startEpochDay;
+  else if (cycle === 'WEEKLY') n = Math.floor((afterEpochDay - startEpochDay) / 7);
+  else if (cycle === 'TWICE_MONTHLY') {
+    const s = epochDayToYmd(startEpochDay);
+    const a = epochDayToYmd(afterEpochDay);
+    n = ((a.year - s.year) * 12 + (a.month - s.month)) * 2;
+  } else if (cycle === 'MONTHLY') {
+    const s = epochDayToYmd(startEpochDay);
+    const a = epochDayToYmd(afterEpochDay);
+    n = (a.year - s.year) * 12 + (a.month - s.month);
+  } else {
+    n = epochDayToYmd(afterEpochDay).year - epochDayToYmd(startEpochDay).year;
   }
-  return nthOccurrence(root.dateEpochDay, root.repeatCycle, n);
+  n = Math.max(1, n);
+  while (n > 1 && (nthOccurrence(startEpochDay, cycle, n - 1) ?? 0) > afterEpochDay) n--;
+  while ((nthOccurrence(startEpochDay, cycle, n) ?? Infinity) <= afterEpochDay) n++;
+  return n;
 }
 
-export function findDueRecurringInstances(existing: Transaction[], today: number): { generated: Omit<Transaction, 'id'>[]; rootUpdates: Map<number, number> } {
+/** The day a repeating entry's rhythm counts from. */
+export function rhythmStart(root: Transaction): number {
+  return root.repeatFromEpochDay ?? root.dateEpochDay;
+}
+
+export function nextRecurringDate(root: Transaction, afterEpochDay: number): number | null {
+  const start = rhythmStart(root);
+  const n = firstOccurrenceIndexAfter(start, root.repeatCycle, Math.max(afterEpochDay, root.dateEpochDay));
+  return n == null ? null : nthOccurrence(start, root.repeatCycle, n);
+}
+
+/** Charge dates of [root] in (afterExclusive, untilInclusive], after its own day, which is its first charge. */
+export function recurringDatesBetween(root: Transaction, afterExclusive: number, untilInclusive: number, maxCount = 5000): number[] {
+  const start = rhythmStart(root);
+  let n = firstOccurrenceIndexAfter(start, root.repeatCycle, Math.max(afterExclusive, root.dateEpochDay));
+  if (n == null) return [];
+  const out: number[] = [];
+  while (out.length < maxCount) {
+    const date = nthOccurrence(start, root.repeatCycle, n);
+    if (date == null || date > untilInclusive) break;
+    out.push(date);
+    n++;
+  }
+  return out;
+}
+
+export function findDueRecurringInstances(existing: Transaction[], today: number): Transaction[] {
   const roots = existing.filter((t) => t.repeatCycle !== 'NONE' && t.templateId == null);
-  if (!roots.length) return { generated: [], rootUpdates: new Map() };
+  if (!roots.length) return [];
 
   const latestByRoot = new Map<number, number>();
   const keys = new Set<string>();
@@ -686,29 +793,24 @@ export function findDueRecurringInstances(existing: Transaction[], today: number
     }
   }
 
-  const generated: Omit<Transaction, 'id'>[] = [];
-  const rootUpdates = new Map<number, number>();
-
+  const generated: Transaction[] = [];
   for (const root of roots) {
-    let cursor = Math.max(
+    const resumeAfter = Math.max(
       root.dateEpochDay,
       root.lastGeneratedEpochDay ?? -Infinity,
       latestByRoot.get(root.id) ?? -Infinity
     );
-    let safety = 0;
-    while (safety++ < 5000) {
-      const next = nextRecurringDate(root, cursor);
-      if (next == null || next > today) break;
-      cursor = next;
-      const key = `${root.id}:${next}`;
+    for (const date of recurringDatesBetween(root, resumeAfter, today)) {
+      const key = `${root.id}:${date}`;
       if (!keys.has(key)) {
         keys.add(key);
         generated.push({
+          id: 0,
           amount: root.amount,
           note: root.note,
           categoryId: root.categoryId,
           type: root.type,
-          dateEpochDay: next,
+          dateEpochDay: date,
           createdAtMillis: Date.now(),
           repeatCycle: 'NONE',
           templateId: root.id,
@@ -716,22 +818,8 @@ export function findDueRecurringInstances(existing: Transaction[], today: number
         });
       }
     }
-    if (root.dateEpochDay <= today && root.lastGeneratedEpochDay !== today && (cursor > root.dateEpochDay || root.lastGeneratedEpochDay != null)) {
-      rootUpdates.set(root.id, Math.max(today, root.lastGeneratedEpochDay ?? -Infinity));
-    }
   }
-  return { generated, rootUpdates };
-}
-
-/** Charge dates of [root] after [after], up to [until]. */
-export function recurringDatesBetween(root: Transaction, after: number, until: number, maxCount = 5000): number[] {
-  const out: number[] = [];
-  let next = nextRecurringDate(root, after);
-  while (next != null && next <= until && out.length < maxCount) {
-    out.push(next);
-    next = nextRecurringDate(root, next);
-  }
-  return out;
+  return generated;
 }
 
 export function chargesBetween(root: Transaction, from: number, to: number): number {
@@ -799,6 +887,133 @@ export function buildUpcomingPreviewList(allTransactions: Transaction[], today: 
   return combined.sort((a, b) => a.dateEpochDay - b.dateEpochDay);
 }
 
+// ---- Quick-add suggestions ----
+
+/** How much an entry says about what the user will log next: less with every fortnight that passes. */
+function recency(tx: Transaction, today: number): number {
+  return 1 / (1 + Math.max(0, today - tx.dateEpochDay) / 14);
+}
+
+/** Typed in by the user as an everyday entry: not repeated by the app, part of a debt, or on a managed or hidden account. */
+function isTyped(tx: Transaction): boolean {
+  return (
+    tx.templateId == null &&
+    tx.repeatCycle === 'NONE' &&
+    tx.debtId == null &&
+    tx.debtPart == null &&
+    (tx.accountId == null || !hiddenAccountIds.has(tx.accountId))
+  );
+}
+
+/**
+ * What the user logs again and again (jeep fare, lunch), likeliest first: what was logged at least twice in three
+ * months, the more often, the more lately and the nearer this hour the better.
+ */
+export function usualEntries(
+  transactions: Transaction[],
+  categoriesById: Map<number, Category>,
+  type: TransactionType,
+  nowMillis = Date.now(),
+  limit = 4
+): UsualEntry[] {
+  const now = new Date(nowMillis);
+  const today = ymdToEpochDay(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const nowHour = now.getHours();
+  const groups = new Map<string, Transaction[]>();
+  for (const tx of transactions) {
+    if (tx.type !== type || tx.dateEpochDay < today - 90 || tx.dateEpochDay > today || !isTyped(tx)) continue;
+    const cat = categoriesById.get(tx.categoryId);
+    if (!cat || cat.systemKey != null) continue;
+    const key = `${tx.note.trim().toLowerCase()}\0${tx.categoryId}`;
+    const arr = groups.get(key) ?? [];
+    arr.push(tx);
+    groups.set(key, arr);
+  }
+  const scored: { score: number; entry: UsualEntry }[] = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const list = [...group].sort((a, b) => b.dateEpochDay - a.dateEpochDay || b.createdAtMillis - a.createdAtMillis);
+    // The amount goes in too when it's nearly always the same.
+    const recent = list.slice(0, 6);
+    const counts = new Map<number, number>();
+    for (const t of recent) {
+      const amt = roundToCents(t.amount);
+      counts.set(amt, (counts.get(amt) ?? 0) + 1);
+    }
+    let bestAmt: number | null = null;
+    let bestCount = 0;
+    for (const [amt, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestCount = count;
+        bestAmt = amt;
+      }
+    }
+    const amount = bestAmt != null && bestCount >= 2 && bestCount * 2 >= recent.length ? bestAmt : null;
+    const note = list[0].note.trim();
+    // Only a category to pick: no quicker than picking it.
+    if (!note && amount == null) continue;
+    let score = 0;
+    for (const tx of list) {
+      const hour = new Date(tx.createdAtMillis).getHours();
+      const diff = Math.abs(hour - nowHour);
+      const apart = Math.min(diff, 24 - diff);
+      score += recency(tx, today) * (1 + (6 - Math.min(apart, 6)) / 4);
+    }
+    scored.push({
+      score,
+      entry: { note, amount, categoryId: list[0].categoryId, accountId: list[0].accountId ?? null }
+    });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => s.entry);
+}
+
+/** The category used most lately for [type], to start a new entry on; null when nothing was logged in two months. */
+export function usualCategoryId(
+  transactions: Transaction[],
+  categories: Category[],
+  type: TransactionType,
+  today: number
+): number | null {
+  const own = new Set(categories.filter((c) => c.type === type && c.systemKey == null).map((c) => c.id));
+  const scores = new Map<number, number>();
+  for (const tx of transactions) {
+    if (!own.has(tx.categoryId) || tx.dateEpochDay < today - 60 || tx.dateEpochDay > today || !isTyped(tx)) continue;
+    scores.set(tx.categoryId, (scores.get(tx.categoryId) ?? 0) + recency(tx, today));
+  }
+  let bestId: number | null = null;
+  let bestScore = -Infinity;
+  for (const [id, score] of scores.entries()) {
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = id;
+    }
+  }
+  return bestId;
+}
+
+/** The category of the latest entry with exactly this note. */
+export function categoryForNote(note: string, transactions: Transaction[], type: TransactionType): number | null {
+  const wanted = note.trim().toLowerCase();
+  if (!wanted) return null;
+  let best: Transaction | null = null;
+  for (const tx of transactions) {
+    if (tx.type !== type || tx.debtPart != null || tx.note.trim().toLowerCase() !== wanted) continue;
+    if (!best || tx.dateEpochDay > best.dateEpochDay || (tx.dateEpochDay === best.dateEpochDay && tx.createdAtMillis > best.createdAtMillis)) {
+      best = tx;
+    }
+  }
+  return best?.categoryId ?? null;
+}
+
+/** Whether an entry can be logged again as it is. Loans, payments and managed money each have their own place for that. */
+export function canLogAgain(tx: Transaction, categoriesById: Map<number, Category>): boolean {
+  const cat = categoriesById.get(tx.categoryId);
+  return tx.debtId == null && tx.debtPart == null && cat != null && cat.systemKey == null;
+}
+
 // ---- CSV Export & Import ----
 
 export function csvCell(value: string): string {
@@ -806,14 +1021,21 @@ export function csvCell(value: string): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-export function exportToCsv(transactions: Transaction[], categoriesById: Map<number, Category>, currencyCode: string): string {
-  const lines = ['Date,Type,Category,Amount,Currency,Note,Recurring'];
+export function exportToCsv(
+  transactions: Transaction[],
+  categoriesById: Map<number, Category>,
+  currencyCode: string,
+  accounts: Account[] = []
+): string {
+  const accountsById = new Map(accounts.map((a) => [a.id, a]));
+  const lines = [accounts.length ? 'Date,Type,Category,Amount,Currency,Note,Recurring,Account' : 'Date,Type,Category,Amount,Currency,Note,Recurring'];
   const sorted = [...transactions].sort((a, b) => b.dateEpochDay - a.dateEpochDay || b.createdAtMillis - a.createdAtMillis);
   for (const tx of sorted) {
     const catName = categoriesById.get(tx.categoryId)?.name ?? 'Other';
     const typeLabel = tx.type === 'EXPENSE' ? 'Expense' : 'Income';
-    const repeatText = tx.templateId != null ? 'Auto-Generated' : tx.repeatCycle === 'NONE' ? 'None' : tx.repeatCycle[0] + tx.repeatCycle.slice(1).toLowerCase();
-    lines.push(`${epochDayToIso(tx.dateEpochDay)},${typeLabel},${csvCell(catName)},${tx.amount.toFixed(2)},${currencyCode},${csvCell(tx.note)},${repeatText}`);
+    const repeatText = tx.templateId != null ? 'Auto-Generated' : REPEAT_SHORT[tx.repeatCycle];
+    const accountCol = accounts.length ? `,${csvCell(tx.accountId != null ? accountsById.get(tx.accountId)?.name ?? '' : '')}` : '';
+    lines.push(`${epochDayToIso(tx.dateEpochDay)},${typeLabel},${csvCell(catName)},${tx.amount.toFixed(2)},${currencyCode},${csvCell(tx.note)},${repeatText}${accountCol}`);
   }
   return '\uFEFF' + lines.join('\n');
 }

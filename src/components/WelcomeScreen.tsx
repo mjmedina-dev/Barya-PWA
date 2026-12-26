@@ -3,13 +3,14 @@ import { createPortal } from 'react-dom';
 import { DimeIcon, IconName } from '../icons';
 import { useBarya } from '../store';
 import { Account, Category, TransactionType } from '../types';
-import { formatCurrency, hashPin, triggerHaptic } from '../analytics';
+import { formatCurrency, triggerHaptic } from '../analytics';
 import { biometricAvailable, enrollBiometric } from '../biometric';
 import { notificationsSupported, requestNotifications } from '../reminders';
 import { TYPE_OPTIONS } from '../labels';
+import { PinDialog } from '../screens/SettingsScreen';
 import { AccountEditor, AccountRow, EMPTY_ACCOUNT } from './Accounts';
 import { BaryaIcon } from './BaryaIcon';
-import { CategoryEmojiTile, DeleteDialog, DimeAlertDialog, DimeToggle, GlassSegmentedPicker, NewCategoryDialog, useScrollLock } from './DimePrimitives';
+import { CategoryEmojiTile, DeleteDialog, DimeToggle, GlassSegmentedPicker, NewCategoryDialog, useScrollLock } from './DimePrimitives';
 import { ThemePicker } from './ThemePicker';
 import { BudgetPicture, InsightsPicture, LoggingPicture, reducedMotion } from './WelcomePictures';
 
@@ -491,35 +492,16 @@ const SetupSwitch: React.FC<{ icon: IconName; badge: string; title: string; mess
 /** The biometric lock needs a PIN behind it, for when the fingerprint or face isn't recognised. */
 const BackupPinDialog: React.FC<{ credential: string; onDismiss: () => void }> = ({ credential, onDismiss }) => {
   const { updateSettings } = useBarya();
-  const [pin, setPin] = useState('');
-  const [saving, setSaving] = useState(false);
   return (
-    <DimeAlertDialog
+    <PinDialog
       title="Choose a Backup PIN"
+      message="Choose a 4-digit PIN to unlock Barya if biometrics aren't available."
+      saveLabel="Turn On"
       onDismiss={onDismiss}
-      dismissLabel="Cancel"
-      confirmLabel="Turn On"
-      confirmDisabled={pin.length !== 4 || saving}
-      onConfirm={async () => {
-        setSaving(true);
-        const passcode = await hashPin(pin);
+      onSave={(passcode) => {
         updateSettings((s) => ({ ...s, passcode, biometricUnlock: true, biometricCredential: credential }));
         onDismiss();
       }}
-    >
-      <div style={{ fontSize: 15, fontWeight: 500, marginBottom: 12 }}>Choose a 4-digit PIN. A forgotten PIN cannot be recovered.</div>
-      <input
-        className="dime-textfield"
-        type="password"
-        inputMode="numeric"
-        autoComplete="off"
-        aria-label="4-digit PIN"
-        placeholder="4-digit PIN"
-        value={pin}
-        disabled={saving}
-        autoFocus
-        onChange={(e) => { const v = e.target.value; if (v.length <= 4 && /^\d*$/.test(v)) setPin(v); }}
-      />
-    </DimeAlertDialog>
+    />
   );
 };

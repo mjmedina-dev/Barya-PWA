@@ -121,7 +121,7 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
       {moving && (
         <TransferDialog
           onDismiss={() => setMoving(false)}
-          onMove={(from, to, amount, asDebt) => {
+          onMove={(from, to, amount, asDebt, date) => {
             setMoving(false);
             // Back to the page, where the confirmation and its Undo show.
             setShowAccounts(false);
@@ -129,7 +129,7 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
               borrowFromAccount(from, amount, to.id, '');
               return;
             }
-            const transfer = moveMoney(from.id, to.id, amount);
+            const transfer = moveMoney(from.id, to.id, amount, date);
             if (transfer) showToast(`Moved ${formatCurrency(amount, currency)} to ${to.name}`, () => deleteTransfer(transfer.id));
           }}
         />

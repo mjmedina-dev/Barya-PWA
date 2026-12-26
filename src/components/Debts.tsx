@@ -1,7 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { DimeIcon } from '../icons';
 import { useBarya } from '../store';
-import { Account, argbToCss, CATEGORY_COLORS, Debt, DebtDirection, DEBT_EMOJIS } from '../types';
-import { amountInputText, canHoldMoney, debtRemaining, formatCurrency, formatShortDate, groupThousands, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
+import { Account, argbToCss, CATEGORY_COLORS, Debt, DebtDirection, DEBT_EMOJIS, RepeatCycle } from '../types';
+import { amountInputText, canHoldMoney, debtRemaining, epochDayToYmd, formatCurrency, formatFullDate, formatShortDate, groupThousands, nthOccurrence, parseAmountInput, roundToCents, splitCurrency, twiceMonthlyLabel } from '../analytics';
+import * as DebtLedger from '../debtLedger';
+import { REPEAT_CYCLES, REPEAT_SHORT } from '../labels';
+import { SeriesScope } from '../series';
 import { CardChip, InsightsCard, EmptyPage } from './Cards';
 import {
   AccountDropdown,
@@ -16,10 +20,12 @@ import {
   DimeDualAmountText,
   DimeEmptyState,
   DimeToggle,
+  DropdownRow,
   EmojiRow,
   FormCard,
   FormDivider,
   FormNote,
+  GlassPopoverRow,
   GlassSegmentedPicker,
   SwitchRow,
   TextRow
@@ -50,10 +56,20 @@ export const newDebt = (direction: DebtDirection, today: number): Debt => ({
   isSettled: false
 });
 
+const shortDate = (day: number, today: number) =>
+  epochDayToYmd(day).year === epochDayToYmd(today).year ? formatShortDate(day) : formatFullDate(day);
+
 export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilter) => void; onEdit: (d: Debt) => void }> = ({ filter, onFilter, onEdit }) => {
   const { debts, debtSummary, currency, today, reopenDebt } = useBarya();
   const [paying, setPaying] = useState<{ debt: Debt; full: boolean } | null>(null);
   const [reopening, setReopening] = useState<Debt | null>(null);
+  // Open on the side with open debts, They Owe Me first, when Debts is opened.
+  useEffect(() => {
+    if (filter !== 'OWED_TO_ME') return;
+    const hasOpen = (side: DebtDirection) => debts.some((d) => d.direction === side && !isDone(d));
+    if (!hasOpen('OWED_TO_ME') && hasOpen('I_OWE')) onFilter('I_OWE');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const shown = useMemo(
     () => debts.filter((d) => (filter === 'SETTLED' ? isDone(d) : d.direction === filter && !isDone(d))).sort(debtOrder),
     [debts, filter]
@@ -153,14 +169,22 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
   );
 };
 
-const DebtCard: React.FC<{ debt: Debt; onClick: () => void; onPay: (full: boolean) => void; onReopen: () => void }> = ({ debt, onClick, onPay, onReopen }) => {
+const DebtCard: React.FC<{ debt: Debt; onClick: () => void; onPay: (full: boolean) => void; onReopen: () => void }> = React.memo(({ debt, onClick, onPay, onReopen }) => {
   const { currency, today } = useBarya();
   const accent = debt.direction === 'OWED_TO_ME' ? 'var(--income-green)' : 'var(--alert-red)';
   const due = debt.dueEpochDay;
   const done = isDone(debt);
   const overdue = due != null && due < today && !done;
-  const dueText = due == null ? null : debt.isSettled || due > today ? `Due ${formatShortDate(due)}` : due < today ? `Overdue · ${formatShortDate(due)}` : 'Due Today';
-  const subtitle = [debt.note.trim(), dueText].filter(Boolean).join(' · ');
+  // The debts of a series are alike but for their day, so every card shows one: when it's due, or else recorded.
+  const dateText = due == null
+    ? `From ${shortDate(debt.createdEpochDay, today)}`
+    : debt.isSettled || due > today
+      ? `Due ${shortDate(due, today)}`
+      : due < today
+        ? `Overdue · ${shortDate(due, today)}`
+        : 'Due Today';
+  const subtitle = debt.note.trim() ? `${dateText} · ${debt.note.trim()}` : dateText;
+  const next = DebtLedger.nextRepeat(debt);
   const money = (v: number) => formatCurrency(v, currency);
   return (
     <InsightsCard onClick={onClick} label={`Edit debt with ${debt.personName}`}>
@@ -171,13 +195,19 @@ const DebtCard: React.FC<{ debt: Debt; onClick: () => void; onPay: (full: boolea
             <span className="ellipsis" style={{ fontSize: 17, fontWeight: 600 }}>{debt.personName}</span>
             <span style={{ flexShrink: 0, borderRadius: 8, padding: '2px 6px', fontSize: 13, fontWeight: 600, color: accent, background: `color-mix(in srgb, ${accent} 18%, transparent)` }}>{BADGE_LABEL[debt.direction]}</span>
           </div>
-          {subtitle && <div className="ellipsis card-sub" style={{ marginTop: 2, color: overdue ? 'var(--alert-red)' : undefined }}>{subtitle}</div>}
+          <div className="card-sub" style={{ marginTop: 2, color: overdue ? 'var(--alert-red)' : undefined }}>{subtitle}</div>
         </div>
         <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
           <div style={{ fontSize: 17, fontWeight: 600, color: done ? 'var(--income-green)' : accent }}>{done ? 'Settled' : money(debtRemaining(debt))}</div>
           <div className="card-sub">{done ? '' : 'of '}{money(debt.totalAmount)}</div>
         </div>
       </div>
+      {next != null && debt.repeat && (
+        <div className="row card-sub" style={{ marginTop: 8, gap: 6 }}>
+          <DimeIcon name="ic_sf_repeat" size={14} color="var(--subtitle-text)" />
+          <span className="ellipsis">{REPEAT_SHORT[debt.repeat.cycle]} · next {shortDate(next, today)}</span>
+        </div>
+      )}
       <div style={{ margin: '12px 0' }}>
         <DimeBudgetMeter
           progressRatio={debt.isSettled ? 1 : debt.totalAmount > 0 ? Math.min(1, debt.paidAmount / debt.totalAmount) : 0}
@@ -197,7 +227,7 @@ const DebtCard: React.FC<{ debt: Debt; onClick: () => void; onPay: (full: boolea
       </div>
     </InsightsCard>
   );
-};
+});
 
 const SwitchCard: React.FC<{ title: string; detail?: string; checked: boolean; onChange: (v: boolean) => void }> = ({ title, detail, checked, onChange }) => (
   <div className="row" onClick={() => onChange(!checked)} style={{ gap: 12, padding: '12px 16px', borderRadius: 16, textAlign: 'left', cursor: 'pointer', background: 'color-mix(in srgb, var(--primary-text) 6%, transparent)' }}>
@@ -212,14 +242,16 @@ const SwitchCard: React.FC<{ title: string; detail?: string; checked: boolean; o
 /** The account used last for the user's own money; managed accounts are only ever picked on purpose. */
 function useLastAccountId(): number | null {
   const { accounts, transactions } = useBarya();
-  const own = new Set(accounts.filter((a) => !a.isHeld).map((a) => a.id));
-  let best: { id: number; key: number } | null = null;
-  for (const t of transactions) {
-    if (t.accountId == null || !own.has(t.accountId)) continue;
-    const key = t.dateEpochDay * 1e13 + t.createdAtMillis;
-    if (!best || key > best.key) best = { id: t.accountId, key };
-  }
-  return best?.id ?? null;
+  return useMemo(() => {
+    const own = new Set(accounts.filter((a) => !a.isHeld).map((a) => a.id));
+    let best: { id: number; key: number } | null = null;
+    for (const t of transactions) {
+      if (t.accountId == null || !own.has(t.accountId)) continue;
+      const key = t.dateEpochDay * 1e13 + t.createdAtMillis;
+      if (!best || key > best.key) best = { id: t.accountId, key };
+    }
+    return best?.id ?? null;
+  }, [accounts, transactions]);
 }
 
 const DebtAccountPicker: React.FC<{ label: string; accounts: Account[]; selectedId: number | null; onSelect: (id: number | null) => void }> = (props) => (
@@ -251,6 +283,12 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
     accounts.find((a) => a.id !== initial.managedAccountId)?.id ?? null
   );
   const [removeLinked, setRemoveLinked] = useState(!initial.isSettled);
+  const [repeatCycle, setRepeatCycle] = useState<RepeatCycle>(initial.repeat?.cycle ?? 'NONE');
+  const [howManyText, setHowManyText] = useState(() => {
+    const n = DebtLedger.howMany(initial);
+    return n != null ? String(n) : '';
+  });
+  const [askScope, setAskScope] = useState(false);
   const [dialog, setDialog] = useState<'date' | 'delete' | null>(null);
 
   const lent = direction === 'OWED_TO_ME';
@@ -278,36 +316,56 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
   const amountText = (v: number) => currency.symbol + groupThousands(amountInputText(v));
   const spent = origin?.spent === true;
   const chosen = accounts.find((a) => a.id === originAccount);
+  // A debt that began with an expense comes back through that entry, which has its own rhythm.
+  const canRepeat = !spent || initial.repeat != null;
+  const settled = !isNew && totalValue - paidValue <= 0.005;
+  const edited: Debt = {
+    ...initial,
+    personName: picked?.name ?? person.trim(),
+    managedAccountId: isNew ? managed?.id ?? null : initial.managedAccountId,
+    note: note.trim(),
+    emoji,
+    totalAmount: totalValue,
+    paidAmount: isNew ? 0 : settled ? totalValue : paidValue,
+    direction,
+    dueEpochDay: due,
+    isSettled: settled,
+    // Settled here: reopening goes back to what was paid before this edit settled it.
+    paidBeforeSettle: !settled ? null : initial.isSettled ? initial.paidBeforeSettle : initial.paidAmount
+  };
+  const howManyValue = howManyText ? parseInt(howManyText, 10) : null;
+  const saved = canRepeat ? DebtLedger.withRepeat(edited, repeatCycle, howManyValue, today) : edited;
+  const recordedOn = accounts.find((a) => a.id === (isNew ? accountId : originAccount));
+  const recordedAgain = spent
+    ? null
+    : recordedOn
+      ? `recorded on ${recordedOn.name}`
+      : managed && (isNew ? managedSide : originDeducted)
+        ? `deducted from ${managed.name}`
+        : alsoLog || (origin != null && originAccount == null && origin.transferFrom == null)
+          ? 'logged in Transactions'
+          : null;
 
-  const save = () => {
-    const settled = !isNew && totalValue - paidValue <= 0.005;
-    const updated: Debt = {
-      ...initial,
-      personName: picked?.name ?? person.trim(),
-      managedAccountId: isNew ? managed?.id ?? null : initial.managedAccountId,
-      note: note.trim(),
-      emoji,
-      totalAmount: totalValue,
-      paidAmount: isNew ? 0 : settled ? totalValue : paidValue,
-      direction,
-      dueEpochDay: due,
-      isSettled: settled,
-      // Settled here: reopening goes back to what was paid before this edit settled it.
-      paidBeforeSettle: !settled ? null : initial.isSettled ? initial.paidBeforeSettle : initial.paidAmount
-    };
+  const doSave = (scope: SeriesScope) => {
     const deducted = (originAccount != null && origin?.transferFrom != null) || (originAccount == null && originDeducted);
     saveDebt(
-      updated,
+      saved,
       alsoLog || (isNew && accountId != null) || (!isNew && paidChanged && accountId != null),
       accountId,
-      managed != null && account == null && managedSide
+      managed != null && account == null && managedSide,
+      scope
     );
     // What left a managed account follows the amount owed to it.
-    const resized = updated.managedAccountId != null && !spent && updated.totalAmount !== initial.totalAmount;
+    const resized = saved.managedAccountId != null && !spent && saved.totalAmount !== initial.totalAmount;
     if (!isNew && (originAccount !== originAccountId || deducted !== (origin?.transferFrom != null) || resized)) {
-      setDebtAccount(updated, originAccount, deducted);
+      setDebtAccount(DebtLedger.withLater(initial, saved, scope), originAccount, deducted);
     }
     onDismiss();
+  };
+
+  const save = () => {
+    if (DebtLedger.asksScope(initial, saved)) setAskScope(true);
+    else doSave('LATER');
   };
 
   const originNote = !isNew && originAccount !== originAccountId && (chosen || spent)
@@ -405,6 +463,28 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
             )}
             <DateRow label="Due Date" date={due} onClick={() => setDialog('date')} onClear={() => setDue(null)} />
             <FormDivider />
+            {canRepeat && (
+              <>
+                <DropdownRow label="Repeats" value={repeatCycle === 'NONE' ? 'Never' : REPEAT_SHORT[repeatCycle]} above>
+                  {(close) => REPEAT_CYCLES.map((c) => (
+                    <GlassPopoverRow key={c} title={c === 'NONE' ? 'Never' : REPEAT_SHORT[c]} selected={c === repeatCycle} onClick={() => { close(); setRepeatCycle(c); }} />
+                  ))}
+                </DropdownRow>
+                <FormDivider />
+                {repeatCycle !== 'NONE' && (
+                  <>
+                    <TextRow
+                      label="How Many"
+                      value={howManyText}
+                      onChange={(v) => setHowManyText(v.replace(/\D/g, '').replace(/^0+/, '').slice(0, 3))}
+                      placeholder="No end"
+                      digits
+                    />
+                    <FormDivider />
+                  </>
+                )}
+              </>
+            )}
             <EmojiRow emoji={emoji} choices={DEBT_EMOJIS} onPick={setEmoji} />
           </FormCard>
           {isNew && managed && (
@@ -418,6 +498,16 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
             <FormNote error>{managed.name} only has {amountText(Math.max(0, managed.balance))}.</FormNote>
           )}
           {overdraft && <FormNote error>This will bring {account!.name} below {currency.symbol}0.</FormNote>}
+          {(repeatCycle !== 'NONE' || initial.repeat != null) && (
+            <FormNote>
+              {repeatCycle === 'NONE'
+                ? 'No more will be added. The debts already recorded are kept.'
+                : !saved.repeat
+                  ? 'No more will be added after this one.'
+                  : repeatNote(DebtLedger.withLater(initial, saved, 'LATER'), today, amountText) +
+                    (recordedAgain ? ` Each one is also ${recordedAgain}.` : '')}
+            </FormNote>
+          )}
           {isNew && accounts.length === 0 && (
             <SwitchCard title="Also log in Transactions" detail={lent ? 'Records cash lent out as an Expense' : 'Records cash borrowed as Income'} checked={alsoLog} onChange={setAlsoLog} />
           )}
@@ -425,14 +515,59 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
         </div>
       </DimeAlertDialog>
       {dialog === 'date' && <DimeDatePickerDialog date={due ?? today + 7} startWeekOnMonday={settings.startWeekOnMonday} onDismiss={() => setDialog(null)} onSelect={setDue} />}
+      {askScope && (
+        <DimeAlertDialog
+          title="Change Later Ones Too?"
+          onDismiss={() => setAskScope(false)}
+          dismissLabel="Only This One"
+          onDismissButton={() => { setAskScope(false); doSave('THIS'); }}
+          confirmLabel="This and Later Ones"
+          onConfirm={() => { setAskScope(false); doSave('LATER'); }}
+        >
+          This repeats {REPEAT_SHORT[repeatCycle].toLowerCase()}. Change only this one, or this one and the ones after it?
+        </DimeAlertDialog>
+      )}
       {dialog === 'delete' && (
-        <DeleteDialog title="Delete Debt?" message="This action cannot be undone." onDismiss={() => setDialog(null)} onDelete={() => { deleteDebt(initial.id, removeLinked); onDismiss(); }}>
+        <DeleteDialog
+          title="Delete Debt?"
+          message={`${initial.repeat ? `This debt repeats ${REPEAT_SHORT[initial.repeat.cycle].toLowerCase()}, and no more will be added. ` : ''}This action cannot be undone.`}
+          onDismiss={() => setDialog(null)}
+          onDelete={() => { deleteDebt(initial.id, removeLinked); onDismiss(); }}
+        >
           <SwitchCard title="Also undo its loan entry, transfers and payments" checked={removeLinked} onChange={setRemoveLinked} />
         </DeleteDialog>
       )}
     </>
   );
 };
+
+/** What a repeating [debt] brings by itself: how often, the next one, and the last one if it ends. */
+function repeatNote(debt: Debt, today: number, money: (v: number) => string): string {
+  const rule = debt.repeat;
+  if (!rule) return '';
+  const next = DebtLedger.nextRepeat(debt);
+  if (next == null) return '';
+  const last = DebtLedger.lastRepeat(debt);
+  const due = rule.dueFromEpochDay != null ? nthOccurrence(rule.dueFromEpochDay, rule.cycle, rule.count + 1) : null;
+  const often =
+    rule.cycle === 'DAILY' ? 'every day'
+      : rule.cycle === 'WEEKLY' ? 'every week'
+        : rule.cycle === 'TWICE_MONTHLY'
+          ? (() => {
+              const day = epochDayToYmd(rule.fromEpochDay).day;
+              return `twice a month, on the ${twiceMonthlyLabel(day <= 15 ? day : day - 15)}`;
+            })()
+          : rule.cycle === 'MONTHLY' ? 'every month'
+            : rule.cycle === 'YEARLY' ? 'every year' : '';
+  if (!often) return '';
+  let out = rule.amount > 0 ? `A new debt of ${money(rule.amount)} is added ${often}.` : `A new debt is added ${often}.`;
+  out += ` Next: ${shortDate(next, today)}`;
+  if (due != null) out += `, due ${shortDate(due, today)}`;
+  out += '.';
+  if (last === next) out += ' That is the last one.';
+  else if (last != null) out += ` The last one is added on ${formatFullDate(last)}.`;
+  return out;
+}
 
 const PaymentDialog: React.FC<{ debt: Debt; full: boolean; onDismiss: () => void }> = ({ debt, full, onDismiss }) => {
   const { accounts: allAccounts, currency, recordDebtPayment } = useBarya();

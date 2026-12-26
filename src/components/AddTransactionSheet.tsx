@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Account, argbToCss, CATEGORY_COLORS, readableOn, RepeatCycle, SYSTEM_KEY_DEBT, SYSTEM_KEY_HELD, Transaction, TransactionType } from '../types';
-import { amountInputText, canHoldMoney, debtRemaining, epochDayToYmd, evaluateCalculatorExpression, formatCurrency, groupThousands, roundToCents } from '../analytics';
-import { REPEAT_CYCLES, REPEAT_LABEL, TYPE_OPTIONS } from '../labels';
+import {
+  amountInputText, canHoldMoney, categoryForNote, debtRemaining, epochDayToYmd, evaluateCalculatorExpression,
+  firstOfTwo, formatCurrency, groupThousands, roundToCents, twiceMonthlyLabel, usualCategoryId, usualEntries
+} from '../analytics';
+import { REPEAT_CYCLES, REPEAT_LABEL, REPEAT_SHORT, TYPE_OPTIONS } from '../labels';
+import * as Series from '../series';
 import { openDebtsTo } from '../debtLedger';
 import { useBarya } from '../store';
 import { DimeIcon } from '../icons';
@@ -45,8 +49,8 @@ interface Props {
 
 export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'EXPENSE', onClose }) => {
   const {
-    categories, accounts, transactions, transactionsById, settings, currency, today,
-    saveTransaction, saveTransactionAsDebt, deletesDebt, debts, deleteTransaction, stopRepeating, addCategory, showToast
+    categories, categoriesById, accounts, transactions, settings, currency, today,
+    saveTransaction, saveTransactionAsDebt, deletesDebt, endsSeries, debts, deleteTransaction, stopRepeating, addCategory, showToast
   } = useBarya();
   const [closing, setClosing] = useState(false);
   // Slides the sheet down first, then removes it, instead of it vanishing in one frame.
@@ -60,9 +64,8 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   useScrollLock();
   useSwipeDown(card, onClose);
 
-  // The entry this one's series repeats, while it still repeats.
-  const root = editing ? (editing.templateId != null ? transactionsById.get(editing.templateId) : undefined) ?? editing : null;
-  const series = root && root.repeatCycle !== 'NONE' ? root : null;
+  // The entry this one's series repeats from, itself or the one it was logged by, while it still repeats.
+  const series = useMemo(() => (editing ? Series.rootOf(editing, transactions) : null), [editing, transactions]);
 
   const [type, setType] = useState<TransactionType>(editing?.type ?? initialType);
   const [cents, setCents] = useState(editing ? toCents(editing.amount) : 0);
@@ -78,11 +81,14 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
     const own = accounts.filter((a) => !a.isHeld);
     return transactions.find((t) => own.some((a) => a.id === t.accountId))?.accountId ?? own[0]?.id ?? null;
   });
+  const [accountPicked, setAccountPicked] = useState(false);
   const [operators, setOperators] = useState(false);
   const [menu, setMenu] = useState<'repeat' | 'account' | null>(null);
   const [dialog, setDialog] = useState<'date' | 'category' | 'newCategory' | 'delete' | 'stop' | null>(null);
   // A new expense on a managed account, waiting for "is this a debt?".
   const [askDebt, setAskDebt] = useState<{ entry: Omit<Transaction, 'id' | 'createdAtMillis'>; held: Account } | null>(null);
+  // An edited entry in a repeating series, waiting for "only this one or later ones too?".
+  const [askScope, setAskScope] = useState<Transaction | null>(null);
   const done = useRef(false);
 
   // An entry that belongs to a debt keeps its type, and a loan or payment its category too.
@@ -90,6 +96,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   const [ontoId, setOntoId] = useState<number | null>(null);
   const typeLocked = editing?.debtId != null;
   const categoryLocked = typeLocked && categories.some((c) => c.id === editing?.categoryId && c.systemKey === SYSTEM_KEY_DEBT);
+  const canRepeat = !categoryLocked && editing?.debtPart !== 'PAYMENT' && editing?.debtPart !== 'RETURN';
   const onManaged = accounts.some((a) => a.id === accountId && a.isHeld);
   // Built-in categories are only set by their own flows: anything picked into them by hand would silently drop out of
   // budgets and insights. Managed Funds is there for managed accounts, and an entry that already has one keeps it.
@@ -100,18 +107,48 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
         .sort((a, b) => Number(onManaged && b.systemKey === SYSTEM_KEY_HELD) - Number(onManaged && a.systemKey === SYSTEM_KEY_HELD)),
     [categories, type, editing?.categoryId, onManaged]
   );
-  const [pickedCategory, setPickedCategory] = useState<number | null>(null);
+  // Scoped to the active type so switching Expense/Income starts on that type's usual category.
+  const [pickedCat, setPickedCat] = useState<{ type: TransactionType; id: number } | null>(null);
+  const pickedCategory = pickedCat?.type === type ? pickedCat.id : null;
+  const pickCategory = (id: number, forType: TransactionType = type) => setPickedCat({ type: forType, id });
+
+  const defaultCategory = useMemo(() => {
+    const usualId = usualCategoryId(transactions, choices, type, today);
+    return (usualId != null ? choices.find((c) => c.id === usualId) : undefined) ?? choices.find((c) => c.systemKey == null);
+  }, [transactions, choices, type, today]);
+
+  const noteCategory = useMemo(() => {
+    if (editing || pickedCategory != null) return undefined;
+    const fromNote = categoryForNote(note, transactions, type);
+    return fromNote != null ? choices.find((c) => c.id === fromNote) : undefined;
+  }, [editing, pickedCategory, note, transactions, type, choices]);
+
   // Money coming into a managed account is managed funds, unless another category was chosen.
   const managedIncome = !editing && onManaged && type === 'INCOME' && pickedCategory == null
     ? choices.find((c) => c.systemKey === SYSTEM_KEY_HELD) : undefined;
-  // The pick if it fits the type, then the entry's own category, then the first ordinary one.
+  // Manual pick, then managed income, then exact note match, then edited entry's own, then usual/first ordinary one.
   const category =
-    managedIncome ??
     choices.find((c) => c.id === pickedCategory) ??
+    managedIncome ??
+    noteCategory ??
     choices.find((c) => c.id === editing?.categoryId && c.type === type) ??
-    choices.find((c) => c.systemKey == null);
+    defaultCategory;
   const account = accounts.find((a) => a.id === accountId);
-  const pageBg = getComputedStyle(document.documentElement).getPropertyValue('--primary-bg') || '#ffffff';
+  const pageBg = useMemo(
+    () => getComputedStyle(document.documentElement).getPropertyValue('--primary-bg') || '#ffffff',
+    [settings.themeMode]
+  );
+
+  const applySuggestedAccount = (id: number | null | undefined) => {
+    if (!accountPicked && id != null && accounts.some((a) => a.id === id && !a.isHeld)) {
+      setAccountId(id);
+    }
+  };
+
+  const anchorEpochDay = series && repeat === series.repeatCycle ? series.repeatFromEpochDay ?? series.dateEpochDay : date;
+  const twiceMonthlyDay = firstOfTwo(epochDayToYmd(anchorEpochDay).day);
+  const repeatLabel = (cycle: RepeatCycle) =>
+    cycle === 'TWICE_MONTHLY' ? `Repeats on the ${twiceMonthlyLabel(twiceMonthlyDay)}` : REPEAT_LABEL[cycle];
 
   const centsShift = settings.numberEntryMode === 'CENTS_SHIFT' && currency.defaultDecimals > 0;
   const shifting = centsShift && !operators;
@@ -159,6 +196,11 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
     if (result != null) write(amountInputText(result));
   };
 
+  const usuals = useMemo(
+    () => (editing ? [] : usualEntries(transactions, categoriesById, type)),
+    [editing, transactions, categoriesById, type]
+  );
+
   const suggestions = useMemo(() => {
     const q = note.trim().toLowerCase();
     if (!q || editing) return [];
@@ -194,15 +236,24 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
       accountId: account?.id ?? null,
       debtId: editing?.debtId ?? null,
       debtPart: editing?.debtPart ?? null,
-      debtPair: editing?.debtPair ?? null
+      debtPair: editing?.debtPair ?? null,
+      repeatFromEpochDay: editing?.repeatFromEpochDay ?? null
     };
     // A new expense on a managed account: asked whether it's a debt before it's saved. Income there is money coming in,
     // and Managed Funds spending (paying it out, its own costs) is the owner's, so neither is owed.
     if (account?.isHeld && !editing && type === 'EXPENSE' && category.systemKey !== SYSTEM_KEY_HELD) {
+      setOntoId(null);
       setAskDebt({ entry, held: account });
       return;
     }
-    saveTransaction(entry);
+    if (editing) {
+      const fullEntry: Transaction = { ...entry, id: editing.id, createdAtMillis: editing.createdAtMillis };
+      if (Series.asksScope(editing, fullEntry, transactions)) {
+        setAskScope(fullEntry);
+        return;
+      }
+    }
+    saveTransaction(entry, 'THIS');
     close();
   };
 
@@ -214,17 +265,19 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   })();
 
   // Typing on a hardware keyboard works like the pad.
+  const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandler.current = (e: KeyboardEvent) => {
+    if (dialog || menu || askDebt || askScope || e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey) return;
+    if (/^[\d.]$/.test(e.key)) typeDigit(e.key);
+    else if (e.key === 'Backspace') backspace();
+    else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
+    else if (e.key === 'Escape') close();
+  };
   useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (dialog || menu || e.target instanceof HTMLInputElement || e.ctrlKey || e.metaKey) return;
-      if (/^[\d.]$/.test(e.key)) typeDigit(e.key);
-      else if (e.key === 'Backspace') backspace();
-      else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
-      else if (e.key === 'Escape') close();
-    };
+    const key = (e: KeyboardEvent) => keyHandler.current(e);
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  });
+  }, []);
 
   const dragStart = useRef<[number, number] | null>(null);
   const dot = <span style={{ color: 'var(--subtitle-text)', opacity: 0.5, fontWeight: 600 }}>·</span>;
@@ -333,57 +386,101 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
             onClick={() => setOperators((v) => !v)}
           />
         )}
-        <div>
-          <DimeGlassCircleButton
-            icon="ic_sf_repeat"
-            label="Repeat cycle"
-            iconSize={18}
-            containerColor={repeating ? 'var(--dark-bg)' : undefined}
-            iconColor={repeating ? 'var(--light-icon)' : 'var(--primary-text)'}
-            onClick={() => setMenu('repeat')}
-          />
-          {menu === 'repeat' && (
-            <GlassPopoverMenu align="start" onDismiss={() => setMenu(null)}>
-              {REPEAT_CYCLES.map((c) => (
-                <GlassPopoverRow key={c} title={REPEAT_LABEL[c]} selected={c === repeat} onClick={() => { setRepeat(c); setMenu(null); }} />
-              ))}
-            </GlassPopoverMenu>
-          )}
-        </div>
+        {canRepeat && (
+          <div>
+            <DimeGlassCircleButton
+              icon="ic_sf_repeat"
+              label="Repeat cycle"
+              iconSize={18}
+              containerColor={repeating ? 'var(--dark-bg)' : undefined}
+              iconColor={repeating ? 'var(--light-icon)' : 'var(--primary-text)'}
+              onClick={() => setMenu('repeat')}
+            />
+            {menu === 'repeat' && (
+              <GlassPopoverMenu align="start" onDismiss={() => setMenu(null)}>
+                {REPEAT_CYCLES.map((c) => (
+                  <GlassPopoverRow
+                    key={c}
+                    title={c === 'NONE' ? 'Never' : REPEAT_SHORT[c]}
+                    subtitle={c === 'TWICE_MONTHLY' ? twiceMonthlyLabel(twiceMonthlyDay) : undefined}
+                    selected={c === repeat}
+                    onClick={() => { setRepeat(c); setMenu(null); }}
+                  />
+                ))}
+              </GlassPopoverMenu>
+            )}
+          </div>
+        )}
       </div>
       <div style={{ flex: 1 }} />
     </div>
   );
 
-  const details = suggestions.length > 0 ? (
-    <div className="hscroll" style={{ width: '100%', flexShrink: 0 }}>
-      {suggestions.map((s) => {
-        const color = categories.find((c) => c.id === s.categoryId)?.colorHex ?? CATEGORY_COLORS[0];
-        return (
-          <button
-            key={s.id}
-            type="button"
-            className="dime-glass row pressable"
-            style={{ borderRadius: 999, padding: '12px 16px', gap: 6, flexShrink: 0, fontSize: 17, fontWeight: 500 }}
-            onClick={() => {
-              setNote(s.note);
-              if (amount <= 0) {
-                write(amountInputText(s.amount));
-                setCents(toCents(s.amount));
-              }
-              if (choices.some((c) => c.id === s.categoryId)) setPickedCategory(s.categoryId);
-            }}
-          >
-            {s.note}
-            <span style={{ borderRadius: 4, padding: '2px 6px', fontSize: 13, color: readableOn(color, pageBg), background: argbToCss(color, 0.23) }}>
-              {formatCurrency(s.amount, currency)}
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  ) : (
+  const showUsuals = !editing && !note.trim() && !hasInput && usuals.length > 0;
+  const details = (
     <>
+      {suggestions.length > 0 ? (
+        <div className="hscroll" style={{ width: '100%', flexShrink: 0, marginBottom: 4 }}>
+          {suggestions.map((s) => {
+            const cat = categoriesById.get(s.categoryId);
+            const color = cat?.colorHex ?? CATEGORY_COLORS[0];
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className="dime-glass row pressable"
+                style={{ borderRadius: 999, padding: '10px 14px', gap: 6, flexShrink: 0, fontSize: 15, fontWeight: 500 }}
+                onClick={() => {
+                  setNote(s.note);
+                  if (amount <= 0) {
+                    write(amountInputText(s.amount));
+                    setCents(toCents(s.amount));
+                  }
+                  if (choices.some((c) => c.id === s.categoryId)) pickCategory(s.categoryId);
+                  applySuggestedAccount(s.accountId);
+                }}
+              >
+                <span className="ellipsis" style={{ maxWidth: 180 }}>{cat ? `${cat.emoji} ${s.note}` : s.note}</span>
+                <span style={{ borderRadius: 4, padding: '2px 6px', fontSize: 13, color: readableOn(color, pageBg), background: argbToCss(color, 0.23) }}>
+                  {formatCurrency(s.amount, currency)}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : showUsuals ? (
+        <div className="hscroll" style={{ width: '100%', flexShrink: 0, marginBottom: 4 }}>
+          {usuals.map((u, idx) => {
+            const cat = categoriesById.get(u.categoryId);
+            const color = cat?.colorHex ?? CATEGORY_COLORS[0];
+            const text = u.note || cat?.name || '';
+            return (
+              <button
+                key={`${u.categoryId}_${u.note}_${idx}`}
+                type="button"
+                className="dime-glass row pressable"
+                style={{ borderRadius: 999, padding: '10px 14px', gap: 6, flexShrink: 0, fontSize: 15, fontWeight: 500 }}
+                onClick={() => {
+                  setNote(u.note);
+                  if (u.amount != null) {
+                    write(amountInputText(u.amount));
+                    setCents(toCents(u.amount));
+                  }
+                  if (choices.some((c) => c.id === u.categoryId)) pickCategory(u.categoryId);
+                  applySuggestedAccount(u.accountId);
+                }}
+              >
+                <span className="ellipsis" style={{ maxWidth: 180 }}>{cat ? `${cat.emoji} ${text}` : text}</span>
+                {u.amount != null && (
+                  <span style={{ borderRadius: 4, padding: '2px 6px', fontSize: 13, color: readableOn(color, pageBg), background: argbToCss(color, 0.23) }}>
+                    {formatCurrency(u.amount, currency)}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <div className="row" style={{ gap: 8, maxWidth: '100%', flexShrink: 0 }}>
         <button type="button" style={{ ...metaStyle, whiteSpace: 'nowrap', borderRadius: 12 }} onClick={() => setDialog('date')}>{sheetDate(date, today)}</button>
         {dot}
@@ -412,11 +509,11 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
                       title={`${a.type.emoji} ${a.name}`}
                       detail={formatCurrency(a.balance, currency)}
                       selected={a.id === accountId}
-                      onClick={() => { setAccountId(a.id); setMenu(null); }}
+                      onClick={() => { setAccountId(a.id); setAccountPicked(true); setMenu(null); }}
                     />
                   ))}
                   {/* Logged in the totals, but no account's balance changes: money already counted elsewhere. */}
-                  <GlassPopoverRow title={NO_ACCOUNT} subtitle="Balances unchanged" selected={accountId == null} onClick={() => { setAccountId(null); setMenu(null); }} />
+                  <GlassPopoverRow title={NO_ACCOUNT} subtitle="Balances unchanged" selected={accountId == null} onClick={() => { setAccountId(null); setAccountPicked(true); setMenu(null); }} />
                 </GlassPopoverMenu>
               )}
             </div>
@@ -428,10 +525,14 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
           This brings {account!.name} below {formatCurrency(0, currency)}.
         </div>
       )}
-      {series && (
+      {(repeating || series != null) && (
         <div className="row" style={{ gap: 8, fontSize: 15, flexShrink: 0 }}>
-          <span style={{ fontWeight: 500, color: 'var(--subtitle-text)' }}>{REPEAT_LABEL[series.repeatCycle]}</span>
-          <button type="button" style={{ padding: '12px 6px', borderRadius: 14, fontWeight: 600, color: 'var(--alert-red)' }} onClick={() => setDialog('stop')}>Stop Repeating</button>
+          <span style={{ fontWeight: 500, color: 'var(--subtitle-text)' }}>
+            {repeating ? repeatLabel(repeat) : repeatLabel(series!.repeatCycle)}
+          </span>
+          {series && (
+            <button type="button" style={{ padding: '12px 6px', borderRadius: 14, fontWeight: 600, color: 'var(--alert-red)' }} onClick={() => setDialog('stop')}>Stop Repeating</button>
+          )}
         </div>
       )}
     </>
@@ -503,7 +604,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
             <span>
               {`${askDebt.held.name} is a managed account. Record this expense of ${money(askDebt.entry.amount)} as an amount owed to ${askDebt.held.name}?`}
               {open.length ? '' : ' It will be added to Debts.'}
-              {askDebt.entry.repeatCycle !== 'NONE' ? ' Only this first transaction is recorded as a debt.' : ''}
+              {askDebt.entry.repeatCycle !== 'NONE' ? ' Each later one is also added to the debt while it is open.' : ''}
             </span>
             {open.length > 0 && (
               <div>
@@ -518,6 +619,21 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
         </DimeAlertDialog>
         );
       })()}
+      {askScope && (() => {
+        const rhythm = REPEAT_SHORT[series?.repeatCycle ?? askScope.repeatCycle].toLowerCase();
+        return (
+          <DimeAlertDialog
+            title="Change Later Ones Too?"
+            onDismiss={() => { setAskScope(null); done.current = false; }}
+            dismissLabel="Only This One"
+            onDismissButton={() => { const entry = askScope; setAskScope(null); saveTransaction(entry, 'THIS'); close(); }}
+            confirmLabel="This and Later Ones"
+            onConfirm={() => { const entry = askScope; setAskScope(null); saveTransaction(entry, 'LATER'); close(); }}
+          >
+            <span>This repeats {rhythm}. Change only this one, or this one and the ones after it?</span>
+          </DimeAlertDialog>
+        );
+      })()}
       {dialog === 'stop' && series && (
         <DeleteDialog
           title="Stop Repeating?"
@@ -527,29 +643,33 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
           onDelete={() => { setDialog(null); setRepeat('NONE'); stopRepeating(series.id); }}
         />
       )}
-      {dialog === 'delete' && editing && (
-        <DeleteDialog
-          title={editing.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
-          message={
-            editing.debtId != null && editing.debtPart === 'ORIGIN'
-              ? deletesDebt(editing)
-                ? 'The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting.'
-                : 'This amount will also be removed from the debt it belongs to. You can undo this right after deleting.'
-              : editing.debtId != null && editing.debtPart
-                ? 'This payment will be removed from the debt, along with its matching transaction if there is one. You can undo this right after deleting.'
-                : 'You can undo this right after deleting.'
-          }
-          onDismiss={() => setDialog(null)}
-          onDelete={() => {
-            if (done.current) return;
-            done.current = true;
-            setDialog(null);
-            const undo = deleteTransaction(editing.id);
-            close();
-            if (undo) showToast('Transaction deleted', undo);
-          }}
-        />
-      )}
+      {dialog === 'delete' && editing && (() => {
+        const base =
+          editing.debtId != null && editing.debtPart === 'ORIGIN'
+            ? deletesDebt(editing)
+              ? 'The debt recorded with this transaction and its payments will also be deleted.'
+              : 'This amount will also be removed from the debt it belongs to.'
+            : editing.debtId != null && editing.debtPart
+              ? 'This payment will be removed from the debt, along with its matching transaction if there is one.'
+              : '';
+        const seriesNote = endsSeries(editing) ? 'It will no longer repeat.' : '';
+        const message = [base, seriesNote, 'You can undo this right after deleting.'].filter(Boolean).join(' ');
+        return (
+          <DeleteDialog
+            title={editing.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
+            message={message}
+            onDismiss={() => setDialog(null)}
+            onDelete={() => {
+              if (done.current) return;
+              done.current = true;
+              setDialog(null);
+              const undo = deleteTransaction(editing.id);
+              close();
+              if (undo) showToast('Transaction deleted', undo);
+            }}
+          />
+        );
+      })()}
       {dialog === 'category' && (
         <DimeAlertDialog title="Choose Category" onDismiss={() => setDialog(null)} confirmLabel="Close" onConfirm={() => setDialog(null)}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -571,7 +691,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
                   type="button"
                   aria-pressed={active}
                   className="row"
-                  onClick={() => { setPickedCategory(c.id); setDialog(null); }}
+                  onClick={() => { pickCategory(c.id); setDialog(null); }}
                   style={{
                     borderRadius: 14, padding: '12px 16px', gap: 8, fontSize: 17, fontWeight: 500, color: 'var(--primary-text)',
                     background: active ? argbToCss(c.colorHex, 0.24) : 'var(--glass-tint)',
@@ -591,7 +711,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
           initialType={type}
           onDismiss={() => setDialog(null)}
           onSave={(c) => {
-            setPickedCategory(addCategory(c));
+            pickCategory(addCategory(c), c.type);
             setType(c.type);
             setDialog(null);
           }}

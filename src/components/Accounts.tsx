@@ -1,13 +1,20 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { DimeIcon } from '../icons';
 import { useBarya } from '../store';
-import { Account, AccountType, accountTypeKey, MONEY_SOURCES, Transfer } from '../types';
-import { amountInputText, epochDayToYmd, formatCurrency, groupThousands, parseAmountInput, splitCurrency } from '../analytics';
-import { nameOf, UndoTransferDialog } from './Entries';
+import { Account, AccountType, accountTypeKey, CATEGORY_COLORS, Goal, GoalMove, MONEY_SOURCES, SYSTEM_KEY_HELD, Transaction, TransactionType, Transfer } from '../types';
+import { amountInputText, buildUpcomingPreviewList, epochDayToYmd, formatCurrency, formatDayHeading, formatShortDate, groupThousands, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
+import { REPEAT_SHORT } from '../labels';
+import { AddTransactionSheet } from './AddTransactionSheet';
+import { nameOf, OTHER_CATEGORY, UndoTransferDialog } from './Entries';
 import {
   AmountField,
+  CategoryEmojiTile,
+  CategoryIcon,
+  DateRow,
+  DayHeader,
   DeleteDialog,
   DimeAlertDialog,
+  DimeDatePickerDialog,
   DimeDualAmountText,
   DimeGlassCircleButton,
   DimeSheet,
@@ -19,7 +26,8 @@ import {
   GlassPopoverRow,
   SheetHeader,
   SwitchRow,
-  TextRow
+  TextRow,
+  TransactionRow
 } from './DimePrimitives';
 
 const RECENT_TRANSFERS = 5;
@@ -154,11 +162,14 @@ export const AddAccountRow: React.FC<{ onClick: () => void }> = ({ onClick }) =>
 
 const Line: React.FC<{ start: number }> = ({ start }) => <div style={{ height: 0.5, marginLeft: start, background: 'var(--form-divider)' }} />;
 
-/** Every account (tap one to edit it), adding one, moving money, and the transfers made so far. */
+/** Every account (tap one for its history), adding one, moving money, and the transfers made so far. */
 export const AccountsSheet: React.FC<{ onDismiss: () => void; onEdit: (a: Account) => void; onMoveMoney: () => void }> = ({ onDismiss, onEdit, onMoveMoney }) => {
   const { accounts, transfers, goals, debtSummary, currency, today, saveAccount } = useBarya();
   const [undoing, setUndoing] = useState<Transfer | null>(null);
   const [all, setAll] = useState(false);
+  // By id, so the open page follows changes to its account, and closes when it's deleted.
+  const [openId, setOpenId] = useState<number | null>(null);
+  const openAccount = openId != null ? accounts.find((a) => a.id === openId) ?? null : null;
   const money = (v: number) => formatCurrency(v, currency);
   const accountsTotal = accounts.filter(isIncluded).reduce((s, a) => s + a.balance, 0);
   const heldForOthers = accounts.filter((a) => a.isHeld && isIncluded(a)).reduce((s, a) => s + a.balance, 0);
@@ -203,7 +214,7 @@ export const AccountsSheet: React.FC<{ onDismiss: () => void; onEdit: (a: Accoun
               {accounts.map((a, i) => (
                 <React.Fragment key={a.id}>
                   {i > 0 && <Line start={72} />}
-                  <AccountRow account={a} onClick={() => onEdit(a)} onToggleIncluded={() => saveAccount({ ...a, included: !isIncluded(a) })} />
+                  <AccountRow account={a} onClick={() => setOpenId(a.id)} onToggleIncluded={() => saveAccount({ ...a, included: !isIncluded(a) })} />
                 </React.Fragment>
               ))}
             </div>
@@ -233,8 +244,238 @@ export const AccountsSheet: React.FC<{ onDismiss: () => void; onEdit: (a: Accoun
           )}
         </div>
       </div>
+      {openAccount && (
+        <AccountPage
+          account={openAccount}
+          onDismiss={() => setOpenId(null)}
+          onEdit={() => onEdit(openAccount)}
+          onMoveMoney={onMoveMoney}
+        />
+      )}
       {undoing && <UndoTransferDialog transfer={undoing} onDismiss={() => setUndoing(null)} />}
     </DimeSheet>
+  );
+};
+
+type AccountEvent =
+  | { kind: 'entry'; key: string; epochDay: number; atMillis: number; amount: number; tx: Transaction }
+  | { kind: 'transfer'; key: string; epochDay: number; atMillis: number; amount: number; transfer: Transfer; into: boolean }
+  | { kind: 'goal'; key: string; epochDay: number; atMillis: number; amount: number; move: GoalMove };
+
+function accountDetails(account: Account): string {
+  const base = account.lastDigits ? `${account.type.label} •••• ${account.lastDigits}` : account.type.label;
+  return [base, ...(account.isHeld ? ['Managed'] : []), ...(isIncluded(account) ? [] : ['Excluded'])].join(' · ');
+}
+
+/** One account: its balance, matching that with the real one, and everything that moved its money. */
+const AccountPage: React.FC<{
+  account: Account;
+  onDismiss: () => void;
+  onEdit: () => void;
+  onMoveMoney: () => void;
+}> = ({ account, onDismiss, onEdit, onMoveMoney }) => {
+  const { accounts, transactions, transfers, goals, goalMoves, categoriesById, settings, currency, today } = useBarya();
+  const [matching, setMatching] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [undoing, setUndoing] = useState<Transfer | null>(null);
+  const signed = (v: number) => formatCurrency(v, currency, true);
+  const goalsById = useMemo(() => new Map(goals.map((g) => [g.id, g])), [goals]);
+
+  const coming = useMemo(
+    () => (settings.showUpcomingLogs ? buildUpcomingPreviewList(transactions, today).filter((t) => t.accountId === account.id) : []),
+    [account.id, transactions, today, settings.showUpcomingLogs]
+  );
+
+  const days = useMemo(() => {
+    const events: AccountEvent[] = [];
+    for (const tx of transactions) {
+      if (tx.accountId === account.id && tx.dateEpochDay <= today) {
+        events.push({ kind: 'entry', key: `tx_${tx.id}`, epochDay: tx.dateEpochDay, atMillis: tx.createdAtMillis, amount: tx.type === 'INCOME' ? tx.amount : -tx.amount, tx });
+      }
+    }
+    for (const tr of transfers) {
+      if (tr.dateEpochDay > today) continue;
+      if (tr.fromAccountId === account.id) {
+        events.push({ kind: 'transfer', key: `out_${tr.id}`, epochDay: tr.dateEpochDay, atMillis: tr.createdAtMillis, amount: -tr.amount, transfer: tr, into: false });
+      }
+      if (tr.toAccountId === account.id) {
+        events.push({ kind: 'transfer', key: `in_${tr.id}`, epochDay: tr.dateEpochDay, atMillis: tr.createdAtMillis, amount: tr.amount, transfer: tr, into: true });
+      }
+    }
+    for (const move of goalMoves) {
+      if (move.accountId === account.id && move.dateEpochDay <= today) {
+        events.push({ kind: 'goal', key: `goal_${move.id}`, epochDay: move.dateEpochDay, atMillis: move.createdAtMillis, amount: -move.amount, move });
+      }
+    }
+    events.sort((a, b) => b.epochDay - a.epochDay || b.atMillis - a.atMillis);
+    const grouped: { epochDay: number; net: number; events: AccountEvent[] }[] = [];
+    for (const ev of events) {
+      const last = grouped[grouped.length - 1];
+      if (last && last.epochDay === ev.epochDay) {
+        last.events.push(ev);
+        last.net = roundToCents(last.net + ev.amount);
+      } else {
+        grouped.push({ epochDay: ev.epochDay, net: roundToCents(ev.amount), events: [ev] });
+      }
+    }
+    return grouped;
+  }, [account.id, transactions, transfers, goalMoves, today]);
+
+  const overdrawn = roundToCents(account.balance) < 0;
+  const renderEntry = (tx: Transaction, future: boolean) => {
+    const category = categoriesById.get(tx.categoryId) ?? OTHER_CATEGORY;
+    const repeats = tx.repeatCycle !== 'NONE' || tx.templateId != null;
+    const flow = tx.type === 'INCOME' ? tx.amount : -tx.amount;
+    const subtitle = future
+      ? `${category.name} · ${formatShortDate(tx.dateEpochDay)}`
+      : repeats && !tx.note.trim()
+        ? tx.templateId != null ? 'Recurring' : REPEAT_SHORT[tx.repeatCycle]
+        : category.name;
+    const amountColor = category.systemKey === SYSTEM_KEY_HELD
+      ? 'var(--subtitle-text)'
+      : tx.type === 'INCOME'
+        ? 'var(--income-green)'
+        : 'var(--primary-text)';
+    return (
+      <TransactionRow
+        key={future ? `coming_${tx.id}_${tx.dateEpochDay}` : `tx_${tx.id}`}
+        title={tx.note.trim() || category.name}
+        subtitle={subtitle}
+        amount={signed(flow)}
+        amountColor={amountColor}
+        icon={<CategoryIcon category={category} future={future} repeating={repeats} />}
+        future={future}
+        onClick={() => setEditingTx(future ? transactions.find((t) => t.id === tx.id) ?? tx : tx)}
+      />
+    );
+  };
+
+  return (
+    <DimeSheet onDismiss={onDismiss}>
+      <div style={{ padding: '20px 20px 16px' }}>
+        <SheetHeader
+          title={`${account.type.emoji} ${account.name}`}
+          onClose={onDismiss}
+          trailing={<DimeGlassCircleButton icon="ic_sf_pencil" label="Edit Account" iconSize={18} onClick={onEdit} />}
+        />
+        <div style={{ marginTop: 16, maxHeight: '68dvh', overflowY: 'auto', overscrollBehavior: 'contain' }}>
+          <div style={{ padding: '0 4px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--subtitle-text)' }}>Balance</div>
+            <DimeDualAmountText
+              {...splitCurrency(account.balance, currency)}
+              fontSize={34}
+              fontWeight={600}
+              symbolColor={overdrawn ? 'var(--alert-red)' : undefined}
+              digitColor={overdrawn ? 'var(--alert-red)' : undefined}
+            />
+            <div className="ellipsis" style={{ fontSize: 15, color: 'var(--subtitle-text)' }}>{accountDetails(account)}</div>
+          </div>
+          <div className="row" style={{ gap: 12, marginTop: 16 }}>
+            <button type="button" className="dime-btn glass" style={{ flex: 1 }} onClick={() => setMatching(true)}>Match Balance</button>
+            {accounts.length > 1 && <button type="button" className="dime-btn glass" style={{ flex: 1 }} onClick={onMoveMoney}>Move Money</button>}
+          </div>
+          {coming.length > 0 && (
+            <div style={{ marginTop: 20 }}>
+              <DayHeader title="UPCOMING" total={signed(coming.reduce((s, t) => s + (t.type === 'INCOME' ? t.amount : -t.amount), 0))} />
+              {coming.map((tx) => renderEntry(tx, true))}
+            </div>
+          )}
+          {days.map((day) => (
+            <div key={day.epochDay} style={{ marginTop: 20 }}>
+              <DayHeader title={formatDayHeading(day.epochDay, today).toUpperCase()} total={signed(day.net)} />
+              {day.events.map((ev) => {
+                if (ev.kind === 'entry') return renderEntry(ev.tx, false);
+                if (ev.kind === 'transfer') {
+                  return (
+                    <TransactionRow
+                      key={ev.key}
+                      title={ev.into ? `From ${nameOf(accounts, ev.transfer.fromAccountId)}` : `To ${nameOf(accounts, ev.transfer.toAccountId)}`}
+                      subtitle="Transfer"
+                      amount={signed(ev.amount)}
+                      amountColor="var(--subtitle-text)"
+                      icon={<CategoryIcon transfer />}
+                      onClick={() => setUndoing(ev.transfer)}
+                    />
+                  );
+                }
+                const goal: Goal | undefined = goalsById.get(ev.move.goalId);
+                const goalName = goal?.name ?? 'Goal';
+                return (
+                  <div key={ev.key} className="dime-tx-row" style={{ cursor: 'default' }}>
+                    <CategoryEmojiTile emoji={goal?.emoji ?? '🎯'} colorHex={goal?.colorHex ?? CATEGORY_COLORS[0]} size={41} />
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="ellipsis" style={{ fontSize: 17, fontWeight: 500, color: 'var(--primary-text)' }}>{ev.amount < 0 ? `To ${goalName}` : `From ${goalName}`}</div>
+                      <div className="ellipsis" style={{ fontSize: 14, color: 'var(--subtitle-text)' }}>Goal</div>
+                    </div>
+                    <span style={{ fontSize: 17, fontWeight: 600, color: 'var(--subtitle-text)', whiteSpace: 'nowrap' }}>{signed(ev.amount)}</span>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
+          {days.length === 0 && coming.length === 0 && (
+            <div style={{ padding: '32px 0', textAlign: 'center', fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)' }}>No activity yet</div>
+          )}
+        </div>
+      </div>
+      {matching && <MatchBalanceDialog account={account} onDismiss={() => setMatching(false)} />}
+      {editingTx && <AddTransactionSheet editing={editingTx} onClose={() => setEditingTx(null)} />}
+      {undoing && <UndoTransferDialog transfer={undoing} onDismiss={() => setUndoing(null)} />}
+    </DimeSheet>
+  );
+};
+
+/** Brings an account in line with what's really in it. */
+const MatchBalanceDialog: React.FC<{ account: Account; onDismiss: () => void }> = ({ account, onDismiss }) => {
+  const { categories, currency, matchBalance } = useBarya();
+  const [typed, setTyped] = useState('');
+  const [log, setLog] = useState(true);
+  const money = (v: number) => formatCurrency(v, currency);
+  const parsed = parseAmountInput(typed);
+  const real = parsed != null ? roundToCents(parsed) : null;
+  const difference = real != null ? roundToCents(real - account.balance) : 0;
+  const less = difference < 0;
+
+  let preview: string;
+  if (real == null) {
+    preview = `Barya shows ${money(account.balance)}.`;
+  } else if (Math.abs(difference) <= 0.005) {
+    preview = 'This matches what Barya shows.';
+  } else {
+    let suffix = '';
+    if (log) {
+      if (account.isHeld) {
+        const type: TransactionType = less ? 'EXPENSE' : 'INCOME';
+        const managed = categories.find((c) => c.systemKey === SYSTEM_KEY_HELD && c.type === type);
+        suffix = ` It will be logged under ${managed?.name ?? 'Managed Funds'}.`;
+      } else {
+        suffix = less ? ' It will be logged as spending.' : ' It will be logged as income.';
+      }
+    }
+    preview = `${money(Math.abs(difference))} ${less ? 'less' : 'more'} than Barya shows.${suffix}`;
+  }
+
+  return (
+    <DimeAlertDialog
+      title="Match Balance"
+      onDismiss={onDismiss}
+      dismissLabel="Cancel"
+      confirmLabel="Save"
+      confirmDisabled={real == null || Math.abs(difference) <= 0.005}
+      onConfirm={() => {
+        if (real != null) matchBalance(account, real, log);
+        onDismiss();
+      }}
+    >
+      <div className="form-stack">
+        <AmountField label="Real Balance" symbol={currency.symbol} value={typed} onChange={setTyped} allowNegative />
+        <FormNote>{preview}</FormNote>
+        <FormCard>
+          <SwitchRow label="Log the Difference" checked={log} onChange={setLog} />
+        </FormCard>
+        {!log && <FormNote>The balance changes with no record.</FormNote>}
+      </div>
+    </DimeAlertDialog>
   );
 };
 
@@ -266,7 +507,10 @@ export const AccountEditor: React.FC<{
   /** What the user still owes this managed account. */
   owedToIt?: number;
 }> = ({ initial, others, onDismiss, onSave, onDelete, budgetsOnIt = 0, owedToIt = 0 }) => {
-  const { currency } = useBarya();
+  const { accounts: savedAccounts, currency } = useBarya();
+  // A saved account's balance follows its entries, and Match Balance corrects it. Welcome's accounts aren't saved yet,
+  // so theirs can still be typed here.
+  const saved = initial.id ? savedAccounts.find((a) => a.id === initial.id) : undefined;
   const [name, setName] = useState(initial.name);
   const [type, setType] = useState(initial.type);
   const [balance, setBalance] = useState(initial.id ? amountInputText(initial.balance) : '');
@@ -303,12 +547,23 @@ export const AccountEditor: React.FC<{
         onDismiss={onDismiss}
         dismissLabel="Cancel"
         confirmLabel="Save"
-        confirmDisabled={!name.trim() || (balance !== '' && value == null)}
-        onConfirm={() => onSave({ ...initial, name: name.trim(), type, balance: value ?? 0, lastDigits: showsDigits ? digits : '', isHeld, included })}
+        confirmDisabled={!name.trim() || (!saved && balance !== '' && value == null)}
+        onConfirm={() => onSave({ ...initial, name: name.trim(), type, balance: saved ? saved.balance : (value ?? 0), lastDigits: showsDigits ? digits : '', isHeld, included })}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <AmountField label="Balance" symbol={currency.symbol} value={balance} onChange={setBalance} allowNegative />
+          {!saved && <AmountField label="Balance" symbol={currency.symbol} value={balance} onChange={setBalance} allowNegative />}
           <FormCard>
+            {saved && (
+              <>
+                <div className="dime-form-row">
+                  <span style={{ fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)' }}>Balance</span>
+                  <span style={{ flex: 1, marginLeft: 16, textAlign: 'right', fontSize: 17, fontWeight: 600, color: saved.balance < 0 ? 'var(--alert-red)' : 'var(--primary-text)' }}>
+                    {formatCurrency(saved.balance, currency)}
+                  </span>
+                </div>
+                <FormDivider />
+              </>
+            )}
             <TextRow label="Name" value={name} onChange={setName} placeholder="Account name" maxLength={30} />
             <FormDivider />
             <DropdownRow label="Type" value={`${type.emoji} ${type.label}`} above>
@@ -389,13 +644,15 @@ export const AccountEditor: React.FC<{
  */
 export const TransferDialog: React.FC<{
   onDismiss: () => void;
-  onMove: (from: Account, to: Account, amount: number, asDebt: boolean) => void;
+  onMove: (from: Account, to: Account, amount: number, asDebt: boolean, date: number) => void;
 }> = ({ onDismiss, onMove }) => {
-  const { accounts, currency, debts } = useBarya();
+  const { accounts, currency, debts, settings, today } = useBarya();
   const [fromId, setFromId] = useState(accounts[0]?.id);
   const [toId, setToId] = useState(accounts[1]?.id);
   const [amount, setAmount] = useState('');
   const [asDebt, setAsDebt] = useState(true);
+  const [date, setDate] = useState(today);
+  const [pickingDate, setPickingDate] = useState(false);
   const from = accounts.find((a) => a.id === fromId);
   const to = accounts.find((a) => a.id === toId);
   const value = parseAmountInput(amount) ?? 0;
@@ -414,39 +671,57 @@ export const TransferDialog: React.FC<{
   );
   const other = (id: number) => accounts.find((a) => a.id !== id)?.id;
   const borrowing = Boolean(from.isHeld && to && !to.isHeld);
+  const recordsDebt = Boolean(borrowing && asDebt);
 
   return (
-    <DimeAlertDialog
-      title="Move Money"
-      onDismiss={onDismiss}
-      dismissLabel="Cancel"
-      // The button names the exact amount, so what will move is never in doubt.
-      confirmLabel={value > 0 ? `Move ${formatCurrency(value, currency)}` : 'Move'}
-      confirmDisabled={!to || to.id === from.id || value <= 0}
-      onConfirm={() => to && onMove(from, to, value, Boolean(borrowing && asDebt))}
-    >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-        <AmountField label="Amount" symbol={currency.symbol} value={amount} onChange={setAmount} />
-        <FormCard>
-          {picker('From', from, (id) => { setFromId(id); if (toId === id) setToId(other(id)!); })}
-          <FormDivider />
-          {picker('To', to, (id) => { setToId(id); if (fromId === id) setFromId(other(id) ?? fromId); })}
-        </FormCard>
-        {from.type.source !== 'CREDIT_CARD' && value > from.balance + 0.005 && <FormNote error>This will bring {from.name} below {currency.symbol}0.</FormNote>}
-        {borrowing && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <FormCard>
-              <SwitchRow label="Record as Debt" checked={asDebt} onChange={setAsDebt} />
-            </FormCard>
-            <FormNote>
-              {asDebt ? `This amount will be recorded as owed to ${from.name} under Debts › I Owe.` : `No debt will be recorded. ${from.name} will simply hold less.`}
-            </FormNote>
-          </div>
-        )}
-        {to && to.isHeld && !from.isHeld && owedTo(to.id) > 0.005 && (
-          <FormNote>This does not reduce what you owe {to.name}. To repay a debt, record the payment under Debts.</FormNote>
-        )}
-      </div>
-    </DimeAlertDialog>
+    <>
+      <DimeAlertDialog
+        title="Move Money"
+        onDismiss={onDismiss}
+        dismissLabel="Cancel"
+        // The button names the exact amount, so what will move is never in doubt.
+        confirmLabel={value > 0 ? `Move ${formatCurrency(value, currency)}` : 'Move'}
+        confirmDisabled={!to || to.id === from.id || value <= 0}
+        onConfirm={() => to && onMove(from, to, value, recordsDebt, recordsDebt ? today : date)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <AmountField label="Amount" symbol={currency.symbol} value={amount} onChange={setAmount} />
+          <FormCard>
+            {picker('From', from, (id) => { setFromId(id); if (toId === id) setToId(other(id)!); })}
+            <FormDivider />
+            {picker('To', to, (id) => { setToId(id); if (fromId === id) setFromId(other(id) ?? fromId); })}
+            {!recordsDebt && (
+              <>
+                <FormDivider />
+                <DateRow label="Date" date={date} onClick={() => setPickingDate(true)} />
+              </>
+            )}
+          </FormCard>
+          {from.type.source !== 'CREDIT_CARD' && value > from.balance + 0.005 && <FormNote error>This will bring {from.name} below {currency.symbol}0.</FormNote>}
+          {borrowing && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <FormCard>
+                <SwitchRow label="Record as Debt" checked={asDebt} onChange={setAsDebt} />
+              </FormCard>
+              <FormNote>
+                {asDebt ? `This amount will be recorded as owed to ${from.name} under Debts › I Owe.` : `No debt will be recorded. ${from.name} will simply hold less.`}
+              </FormNote>
+            </div>
+          )}
+          {to && to.isHeld && !from.isHeld && owedTo(to.id) > 0.005 && (
+            <FormNote>This does not reduce what you owe {to.name}. To repay a debt, record the payment under Debts.</FormNote>
+          )}
+        </div>
+      </DimeAlertDialog>
+      {pickingDate && (
+        <DimeDatePickerDialog
+          date={date}
+          maxDate={today}
+          startWeekOnMonday={settings.startWeekOnMonday}
+          onDismiss={() => setPickingDate(false)}
+          onSelect={setDate}
+        />
+      )}
+    </>
   );
 };

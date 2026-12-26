@@ -58,17 +58,29 @@ export function createInitialState(): PersistedState {
   };
 }
 
+let cachedDb: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDb) return cachedDb;
+  cachedDb = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(STORE_NAME)) {
         req.result.createObjectStore(STORE_NAME);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { cachedDb = null; };
+      db.onversionchange = () => { db.close(); cachedDb = null; };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDb = null;
+      reject(req.error);
+    };
   });
+  return cachedDb;
 }
 
 function ensureDebtCategories(state: PersistedState): PersistedState {
@@ -99,12 +111,27 @@ function ensureDebtCategories(state: PersistedState): PersistedState {
       });
     }
   }
+  // New installs start on Light; one from before that with no theme saved stays on System, as it was.
+  const settings: AppSettings = Object.assign({}, DEFAULT_SETTINGS, { themeMode: 'SYSTEM' }, state.settings);
   return {
     ...createInitialState(),
     ...state,
     categories,
-    // New installs start on Light; one from before that with no theme saved stays on System, as it was.
-    settings: Object.assign({}, DEFAULT_SETTINGS, { themeMode: 'SYSTEM' }, state.settings),
+    transactions: (state.transactions ?? []).map((t) => ({
+      ...t,
+      repeatFromEpochDay: t.repeatFromEpochDay ?? null
+    })),
+    budgets: state.budgets ?? [],
+    debts: (state.debts ?? []).map((d) => ({
+      ...d,
+      repeat: d.repeat ?? null,
+      inSeries: Boolean(d.inSeries)
+    })),
+    accounts: state.accounts ?? [],
+    goals: state.goals ?? [],
+    transfers: state.transfers ?? [],
+    goalMoves: state.goalMoves ?? [],
+    settings,
     nextId
   };
 }
@@ -133,6 +160,32 @@ export async function loadPersistedState(): Promise<PersistedState> {
   if (newest) return ensureDebtCategories(newest);
 
   return createInitialState();
+}
+
+let pendingState: PersistedState | null = null;
+let persistTimer: number | null = null;
+
+/** Writes [current] after active animations settle, coalescing rapid edits without losing data on app exit. */
+export function schedulePersistedState(current: PersistedState): void {
+  pendingState = current;
+  if (persistTimer != null) window.clearTimeout(persistTimer);
+  persistTimer = window.setTimeout(() => {
+    persistTimer = null;
+    const toSave = pendingState;
+    pendingState = null;
+    if (toSave) void savePersistedState(toSave);
+  }, 150);
+}
+
+/** Immediately writes any queued state (e.g. when the page hides or unloads). */
+export function flushPersistedState(): void {
+  if (persistTimer != null) {
+    window.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  const toSave = pendingState;
+  pendingState = null;
+  if (toSave) void savePersistedState(toSave);
 }
 
 export async function savePersistedState(current: PersistedState): Promise<void> {

@@ -7,10 +7,12 @@ import {
   budgetSourceKey,
   Category,
   Debt,
+  DebtRepeat,
   DEFAULT_SETTINGS,
   Goal,
   GoalMove,
   MoneySource,
+  RepeatCycle,
   Transfer,
   Transaction
 } from './types';
@@ -28,13 +30,25 @@ export interface BackupSnapshot {
 }
 
 const FORMAT = 'barya-backup';
-/** Format 3 marks accounts that hold someone else's money or are left out of the totals, and links entries to their debts. */
-const VERSION = 3;
+/**
+ * Format 3 marks accounts that hold someone else's money or are left out of the totals, and links entries to their debts.
+ * Format 4 has debts that repeat, or budgets and entries that go by two days a month, which older versions would lose or
+ * restore as monthly. A backup without any of them is still written as format 3.
+ */
+const VERSION = 4;
+
+function versionFor(snapshot: BackupSnapshot): number {
+  return snapshot.debts.some((d) => d.repeat != null) ||
+    snapshot.budgets.some((b) => b.period === 'TWICE_MONTHLY') ||
+    snapshot.transactions.some((t) => t.repeatCycle === 'TWICE_MONTHLY')
+    ? VERSION
+    : 3;
+}
 
 export function encodeBackup(snapshot: BackupSnapshot): string {
   const root: Record<string, unknown> = {
     format: FORMAT,
-    version: VERSION,
+    version: versionFor(snapshot),
     exportedAt: Date.now(),
     categories: snapshot.categories.map((c) => ({
       id: c.id,
@@ -59,7 +73,8 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       ...(t.lastGeneratedEpochDay != null ? { lastGenerated: t.lastGeneratedEpochDay } : {}),
       ...(t.debtId != null ? { debtId: t.debtId } : {}),
       ...(t.debtPart != null ? { debtPart: t.debtPart } : {}),
-      ...(t.debtPair != null ? { debtPair: t.debtPair } : {})
+      ...(t.debtPair != null ? { debtPair: t.debtPair } : {}),
+      ...(t.repeatFromEpochDay != null ? { repeatFrom: t.repeatFromEpochDay } : {})
     })),
     budgets: snapshot.budgets.map((b) => ({
       id: b.id,
@@ -84,7 +99,18 @@ export function encodeBackup(snapshot: BackupSnapshot): string {
       ...(d.dueEpochDay != null ? { due: d.dueEpochDay } : {}),
       settled: d.isSettled,
       ...(d.paidBeforeSettle != null ? { paidBeforeSettle: d.paidBeforeSettle } : {}),
-      ...(d.managedAccountId != null ? { managedAccount: d.managedAccountId } : {})
+      ...(d.managedAccountId != null ? { managedAccount: d.managedAccountId } : {}),
+      ...(d.inSeries ? { inSeries: true } : {}),
+      ...(d.repeat ? {
+        repeat: {
+          cycle: d.repeat.cycle,
+          amount: d.repeat.amount,
+          from: d.repeat.fromEpochDay,
+          ...(d.repeat.dueFromEpochDay != null ? { dueFrom: d.repeat.dueFromEpochDay } : {}),
+          count: d.repeat.count,
+          ...(d.repeat.left != null ? { left: d.repeat.left } : {})
+        }
+      } : {})
     })),
     accounts: (snapshot.accounts ?? []).map((a) => ({
       id: a.id,
@@ -160,6 +186,7 @@ export function decodeBackup(text: string): BackupSnapshot {
   }));
   if (!categories.length) throw new Error('Backup contains no categories');
 
+  const validCycles: RepeatCycle[] = ['NONE', 'DAILY', 'WEEKLY', 'TWICE_MONTHLY', 'MONTHLY', 'YEARLY'];
   const transactions: Transaction[] = (root.transactions ?? []).map((o: any) => {
     const amount = Number(o.amount);
     if (!Number.isFinite(amount) || amount <= 0) throw new Error('Invalid transaction amount in backup');
@@ -171,13 +198,14 @@ export function decodeBackup(text: string): BackupSnapshot {
       type: o.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
       dateEpochDay: Number(o.date),
       createdAtMillis: Number(o.createdAt ?? Date.now()),
-      repeatCycle: ['NONE', 'DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'].includes(o.repeat) ? o.repeat : 'NONE',
+      repeatCycle: validCycles.includes(o.repeat) ? o.repeat : 'NONE',
       templateId: o.templateId != null ? Number(o.templateId) : null,
       lastGeneratedEpochDay: o.lastGenerated != null ? Number(o.lastGenerated) : null,
       accountId: o.accountId != null ? Number(o.accountId) : null,
       debtId: o.debtId != null ? Number(o.debtId) : null,
       debtPart: ['ORIGIN', 'PAYMENT', 'RETURN'].includes(o.debtPart) ? o.debtPart : null,
-      debtPair: o.debtPair != null ? Number(o.debtPair) : null
+      debtPair: o.debtPair != null ? Number(o.debtPair) : null,
+      repeatFromEpochDay: o.repeatFrom != null ? Number(o.repeatFrom) : null
     };
   });
 
@@ -191,7 +219,7 @@ export function decodeBackup(text: string): BackupSnapshot {
       id: Number(o.id),
       categoryId: o.categoryId != null ? Number(o.categoryId) : null,
       limitAmount: Number(o.limit),
-      period: ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY', 'CUSTOM'].includes(o.period) ? o.period : 'MONTHLY',
+      period: ['DAILY', 'WEEKLY', 'TWICE_MONTHLY', 'MONTHLY', 'YEARLY', 'CUSTOM'].includes(o.period) ? o.period : 'MONTHLY',
       cycleAnchor: o.anchor === 'ENDS_ON' ? 'ENDS_ON' : 'STARTS_ON',
       cycleDay: o.cycleDay != null ? Number(o.cycleDay) : null,
       customStartEpochDay: o.customStart != null ? Number(o.customStart) : null,
@@ -199,6 +227,19 @@ export function decodeBackup(text: string): BackupSnapshot {
       sourceAccountId: Number.isFinite(sourceAccountId) ? sourceAccountId : null
     };
   });
+
+  const decodeRepeat = (r: any): DebtRepeat | null => {
+    if (!r || typeof r !== 'object') return null;
+    const cycle: RepeatCycle = validCycles.includes(r.cycle) ? r.cycle : 'NONE';
+    const amount = Number(r.amount);
+    const from = Number(r.from);
+    if (cycle === 'NONE' || !Number.isFinite(amount) || amount <= 0 || r.from == null || !Number.isFinite(from)) return null;
+    const dueFrom = r.dueFrom != null ? Number(r.dueFrom) : null;
+    const count = Math.max(0, Math.trunc(Number(r.count ?? 0)));
+    const left = r.left != null && Number(r.left) > 0 ? Math.trunc(Number(r.left)) : null;
+    if ((dueFrom != null && !Number.isFinite(dueFrom)) || !Number.isFinite(count) || (left != null && !Number.isFinite(left))) return null;
+    return { cycle, amount, fromEpochDay: from, dueFromEpochDay: dueFrom, count, left };
+  };
 
   const debts: Debt[] = (root.debts ?? []).map((o: any) => ({
     id: Number(o.id),
@@ -213,7 +254,9 @@ export function decodeBackup(text: string): BackupSnapshot {
     dueEpochDay: o.due != null ? Number(o.due) : null,
     isSettled: Boolean(o.settled),
     paidBeforeSettle: o.paidBeforeSettle != null && Number(o.paidBeforeSettle) >= 0 ? Number(o.paidBeforeSettle) : null,
-    managedAccountId: o.managedAccount != null ? Number(o.managedAccount) : null
+    managedAccountId: o.managedAccount != null ? Number(o.managedAccount) : null,
+    inSeries: Boolean(o.inSeries),
+    repeat: decodeRepeat(o.repeat)
   }));
   for (const d of debts) {
     if (!(d.totalAmount > 0) || !(d.paidAmount >= 0)) throw new Error('Invalid debt amount in backup');
