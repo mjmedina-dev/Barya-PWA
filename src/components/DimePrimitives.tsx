@@ -563,7 +563,9 @@ export const DimeBudgetMeter: React.FC<{
   fillColor: string;
   elapsedRatio?: number | null;
   height?: number;
-}> = ({ progressRatio, fillColor, elapsedRatio, height = 14 }) => {
+  /** Fills with a slower spring, on the introduction's page. */
+  springy?: boolean;
+}> = ({ progressRatio, fillColor, elapsedRatio, height = 14, springy = false }) => {
   const clamped = Math.max(0, Math.min(1, progressRatio));
 
   // The pace arrow hangs over the bar's top edge from 3 above it, as wide as the bar is tall (at least 10), so the meter
@@ -583,15 +585,15 @@ export const DimeBudgetMeter: React.FC<{
           position: 'relative'
         }}
       >
-        {clamped > 0.005 && (
+        {(clamped > 0.005 || springy) && (
           <div
             style={{
               width: `${clamped * 100}%`,
-              minWidth: height,
+              minWidth: springy ? 0 : height,
               height: '100%',
               borderRadius: height / 2,
               background: fillColor,
-              transition: 'width 0.3s ease'
+              transition: springy ? 'width 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.05)' : 'width 0.3s ease'
             }}
           />
         )}
@@ -625,6 +627,44 @@ export const DimeBudgetMeter: React.FC<{
 
 // ---- DimeEmptyState ----
 
+/** An empty page's one or two buttons. */
+export const EmptyActions: React.FC<{ actionLabel: string; onAction: () => void; secondaryLabel?: string; onSecondary?: () => void }> = ({ actionLabel, onAction, secondaryLabel, onSecondary }) => (
+  <div className="row" style={{ gap: 8 }}>
+    <button
+      type="button"
+      className="pressable"
+      onClick={onAction}
+      style={{
+        borderRadius: 999,
+        background: 'var(--dark-bg)',
+        color: 'var(--light-icon)',
+        padding: '12px 20px',
+        fontSize: 13.5,
+        fontWeight: 600
+      }}
+    >
+      {actionLabel}
+    </button>
+    {secondaryLabel && onSecondary && (
+      <button
+        type="button"
+        className="pressable"
+        onClick={onSecondary}
+        style={{
+          borderRadius: 999,
+          background: 'var(--secondary-bg)',
+          color: 'var(--primary-text)',
+          padding: '12px 20px',
+          fontSize: 13.5,
+          fontWeight: 600
+        }}
+      >
+        {secondaryLabel}
+      </button>
+    )}
+  </div>
+);
+
 export const DimeEmptyState: React.FC<{
   icon: IconName;
   title: string;
@@ -649,43 +689,9 @@ export const DimeEmptyState: React.FC<{
     <div style={{ height: 12 }} />
     <div style={{ fontSize: 20, fontWeight: 500, color: 'var(--subtitle-text)' }}>{title}</div>
     {actionLabel && onAction && (
-      <>
-        <div style={{ height: 20 }} />
-        <div className="row" style={{ gap: 8 }}>
-          <button
-            type="button"
-            className="pressable"
-            onClick={onAction}
-            style={{
-              borderRadius: 999,
-              background: 'var(--dark-bg)',
-              color: 'var(--light-icon)',
-              padding: '12px 20px',
-              fontSize: 13.5,
-              fontWeight: 600
-            }}
-          >
-            {actionLabel}
-          </button>
-          {secondaryLabel && onSecondary && (
-            <button
-              type="button"
-              className="pressable"
-              onClick={onSecondary}
-              style={{
-                borderRadius: 999,
-                background: 'var(--secondary-bg)',
-                color: 'var(--primary-text)',
-                padding: '12px 20px',
-                fontSize: 13.5,
-                fontWeight: 600
-              }}
-            >
-              {secondaryLabel}
-            </button>
-          )}
-        </div>
-      </>
+      <div style={{ paddingTop: 20 }}>
+        <EmptyActions actionLabel={actionLabel} onAction={onAction} secondaryLabel={secondaryLabel} onSecondary={onSecondary} />
+      </div>
     )}
   </div>
 );

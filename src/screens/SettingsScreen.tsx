@@ -3,12 +3,13 @@ import { biometricAvailable, enrollBiometric } from '../biometric';
 import { notificationsSupported, requestNotifications } from '../reminders';
 import { DimeIcon, IconName } from '../icons';
 import { useBarya } from '../store';
-import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, TransactionType } from '../types';
+import { AppFontChoice, Category, CURRENCIES, NumberEntryMode, ThemeMode, TransactionType } from '../types';
 import { epochDayToIso, hashPin, todayEpochDay, verifyPin } from '../analytics';
 import { THEMES } from '../labels';
 import { clearPinFailures } from '../components/PasscodeLock';
 import { canInstall, canInstallOnIos, InstallSteps, isAndroidPhone } from '../components/InstallGuide';
 import { APP_VERSION } from '../labels';
+import { saveFile } from '../saveFile';
 import {
   CategoryEmojiTile,
   ChoiceRow,
@@ -33,10 +34,11 @@ const AUTO_LOCK: [number, string][] = [
   [0, 'Immediately'], [30, 'After 30 seconds'], [60, 'After 1 minute'], [300, 'After 5 minutes'], [900, 'After 15 minutes']
 ];
 
-const Section: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
+const Section: React.FC<{ title: string; footer?: string; children: React.ReactNode }> = ({ title, footer, children }) => (
   <section>
     <div className="dime-settings-section-title" role="heading" aria-level={2}>{title}</div>
     <div className="dime-settings-card">{children}</div>
+    {footer && <div className="dime-settings-footer">{footer}</div>}
   </section>
 );
 
@@ -51,23 +53,84 @@ const Badge: React.FC<{ icon: IconName; badge: string }> = ({ icon, badge }) => 
   <span className="dime-settings-icon" style={{ background: `var(--badge-${badge})` }}><DimeIcon name={icon} size={18} /></span>
 );
 
+/** The title, and the value beside it, or under it when there isn't room for both. */
+const Label: React.FC<{ title: string; value?: string }> = ({ title, value }) => (
+  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', columnGap: 12, fontSize: 17, fontWeight: 400 }}>
+    <span>{title}</span>
+    {value && <span style={{ color: 'var(--subtitle-text)' }}>{value}</span>}
+  </span>
+);
+
 const Row: React.FC<RowProps & { value?: string; disabled?: boolean; onClick: () => void }> = ({ icon, badge, title, value, disabled, onClick }) => (
-  <button type="button" className="dime-settings-row" disabled={disabled} onClick={onClick}>
+  <button type="button" className="dime-settings-row pressable-row" disabled={disabled} onClick={onClick}>
     <Badge icon={icon} badge={badge} />
-    <span className="ellipsis" style={{ flex: 1, fontSize: 17, fontWeight: 500 }}>{title}</span>
-    {value && <span style={{ fontSize: 17, fontWeight: 400, color: 'var(--dark-icon)', opacity: 0.6, whiteSpace: 'nowrap', marginRight: -5 }}>{value}</span>}
-    <DimeIcon name="ic_sf_chevron_right" size={14} color="var(--dark-icon)" style={{ opacity: 0.6, width: 8 }} />
+    <Label title={title} value={value} />
+    <DimeIcon name="ic_sf_chevron_right" size={14} color="var(--subtitle-text)" style={{ opacity: 0.6, width: 8 }} />
   </button>
+);
+
+const InfoRow: React.FC<RowProps & { value: string }> = ({ icon, badge, title, value }) => (
+  <div className="dime-settings-row">
+    <Badge icon={icon} badge={badge} />
+    <Label title={title} value={value} />
+  </div>
 );
 
 const ToggleRow: React.FC<RowProps & { checked: boolean; onChange: (v: boolean) => void }> = ({ icon, badge, title, checked, onChange }) => (
   <div className="dime-settings-row" style={{ cursor: 'pointer' }} onClick={() => onChange(!checked)}>
     <Badge icon={icon} badge={badge} />
-    {/* Long names wrap on a narrow phone instead of being cut. */}
-    <span className="clamp-2" style={{ flex: 1, minWidth: 0, padding: '6px 8px 6px 0', fontSize: 17, fontWeight: 500 }}>{title}</span>
+    <Label title={title} />
     <DimeToggle checked={checked} onChange={onChange} label={title} />
   </div>
 );
+
+/** A theme's page, cards, text and buttons (styles.css). */
+const LOOKS: Record<Exclude<ThemeMode, 'SYSTEM'>, [page: string, card: string, ink: string, button: string]> = {
+  LIGHT: ['#E6E7EC', '#FFFFFF', '#010101', '#3C3C3C'],
+  DARK: ['#000000', '#1C1C1E', '#FFFFFF', '#FFFFFF'],
+  PINK: ['#FCF5EE', '#FFFAF6', '#3A1424', '#C83B70'],
+  COASTAL: ['#EAE0CF', '#F7F2E8', '#213448', '#213448']
+};
+
+/** Every theme, each shown in its own colours. */
+const ThemeDialog: React.FC<{ selected: ThemeMode; onSelect: (mode: ThemeMode) => void; onDismiss: () => void }> = ({ selected, onSelect, onDismiss }) => {
+  const night = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return (
+    <DimeAlertDialog title="Theme" onDismiss={onDismiss} confirmLabel="Done" onConfirm={onDismiss}>
+      <div role="radiogroup" aria-label="Theme" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {THEMES.map(([mode, label]) => {
+          const [page, card, ink, button] = LOOKS[mode === 'SYSTEM' ? (night ? 'DARK' : 'LIGHT') : mode];
+          const chosen = mode === selected;
+          return (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={chosen}
+              onClick={() => { onSelect(mode); onDismiss(); }}
+              style={{
+                width: '100%', minHeight: 68, padding: '8px 12px', borderRadius: 20, display: 'flex', alignItems: 'center', gap: 14, textAlign: 'left', color: 'var(--primary-text)',
+                background: chosen ? 'color-mix(in srgb, var(--primary-text) 6%, transparent)' : 'transparent'
+              }}
+            >
+              <span aria-hidden style={{ width: 76, height: 48, flexShrink: 0, padding: 8, borderRadius: 12, background: page, boxShadow: 'inset 0 0 0 1px color-mix(in srgb, var(--primary-text) 16%, transparent)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span style={{ width: 26, height: 32, padding: 5, borderRadius: 5, background: card, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {[16, 11, 14].map((w) => <span key={w} style={{ width: w, height: 2.5, borderRadius: 2, background: ink }} />)}
+                </span>
+                <span style={{ width: 22, height: 22, borderRadius: 11, background: button }} />
+              </span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: 'block', fontSize: 17, fontWeight: chosen ? 600 : 500 }}>{label}</span>
+                {mode === 'SYSTEM' && <span style={{ display: 'block', fontSize: 13, color: 'var(--subtitle-text)' }}>Follows your phone&apos;s light or dark mode</span>}
+              </span>
+              {chosen && <DimeIcon name="ic_sf_checkmark" size={16} />}
+            </button>
+          );
+        })}
+      </div>
+    </DimeAlertDialog>
+  );
+};
 
 function ChoiceDialog<T extends string | number | boolean>({ title, options, selected, onSelect, onDismiss }: {
   title: string;
@@ -237,41 +300,18 @@ function lastBackupLabel(at: number): string {
   return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : `${days} days ago`;
 }
 
-/** Hands a file to the share sheet on iPhone (Save to Files, AirDrop…), or downloads it. False when the person backed out. */
 /** As on Android: a backup larger than this is not read. */
 const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
 
-async function saveFile(name: string, type: string, text: string): Promise<boolean> {
-  const file = new File([text], name, { type });
-  const touch = window.matchMedia('(pointer: coarse)').matches;
-  if (touch && navigator.canShare?.({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file] });
-      return true;
-    } catch (e) {
-      if (e instanceof DOMException && e.name === 'AbortError') return false;
-    }
-  }
-  const url = URL.createObjectURL(file);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return true;
-}
-
 type Dialog = 'reminderTime' | 'install' | 'currency' | 'theme' | 'font' | 'numbers' | 'week' | 'pin' | 'autoLock' | 'erase' | 'restore' | 'licenses' | 'newCategory';
 
-export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFile }) => {
+export const SettingsScreen: React.FC<{ onPickFile: () => void; onBuyCoffee: () => void }> = ({ onPickFile, onBuyCoffee }) => {
   const {
     settings, updateSettings, categories, transactions, currency, lastBackupAt,
     buildBackupJson, markBackupDone, buildCsv, restoreBackupJson, clearAllData,
     addCategory, updateCategory, deleteCategory, showToast
   } = useBarya();
-  const [page, setPage] = useState<'ROOT' | 'CATEGORIES' | 'MORE'>('ROOT');
+  const [page, setPage] = useState<'ROOT' | 'CATEGORIES'>('ROOT');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [newCurrency, setNewCurrency] = useState<string | null>(null);
   const [type, setType] = useState<TransactionType>('EXPENSE');
@@ -364,17 +404,36 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
             </Section>
           )}
           <Section title="General">
-            <Row icon="ic_sf_currency" badge="mint" title="Currency" value={currency.symbol.trim() === currency.code ? currency.code : `${currency.code} (${currency.symbol})`} onClick={() => setDialog('currency')} />
+            <Row icon="ic_sf_currency" badge="blue" title="Currency" value={currency.symbol.trim() === currency.code ? currency.code : `${currency.code} (${currency.symbol})`} onClick={() => setDialog('currency')} />
             <Divider />
-            <Row icon="ic_dime_budget" badge="indigo" title="Categories" value={String(categories.length)} onClick={() => open('CATEGORIES')} />
+            <Row icon="ic_dime_budget" badge="mint" title="Categories" value={String(categories.length)} onClick={() => open('CATEGORIES')} />
             <Divider />
             <ToggleRow icon="ic_sf_banknote" badge="leaf" title="Track Income" checked={settings.incomeTracking} onChange={set('incomeTracking')} />
             <Divider />
-            <Row icon="ic_sf_theme" badge="blue" title="Theme" value={THEMES.find(([k]) => k === settings.themeMode)![1]} onClick={() => setDialog('theme')} />
+            <Row icon="ic_sf_theme" badge="indigo" title="Theme" value={THEMES.find(([k]) => k === settings.themeMode)![1]} onClick={() => setDialog('theme')} />
             <Divider />
-            <Row icon="ic_sf_ellipsis" badge="salmon" title="More" value="Entry, display" onClick={() => open('MORE')} />
+            <Row icon="ic_sf_font" badge="magenta" title="Font" value={FONTS.find(([k]) => k === settings.appFont)![2]} onClick={() => setDialog('font')} />
+            <Divider />
+            <Row icon="ic_calendar" badge="apricot" title="First Day of Week" value={settings.startWeekOnMonday ? 'Monday' : 'Sunday'} onClick={() => setDialog('week')} />
+            {'vibrate' in navigator && (
+              <>
+                <Divider />
+                <ToggleRow icon="ic_sf_haptics" badge="coral" title="Haptic Feedback" checked={settings.hapticsEnabled} onChange={set('hapticsEnabled')} />
+              </>
+            )}
           </Section>
-          <Section title="Reminders">
+          <Section title="Entries" footer="Income Raises Budget adds the income you receive to your overall budget.">
+            <Row icon="ic_sf_keyboard" badge="salmon" title="Number Keypad" value={NUMBER_ENTRY.find(([k]) => k === settings.numberEntryMode)![2]} onClick={() => setDialog('numbers')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_calculator" badge="blue" title="Calculator in Keypad" checked={settings.showCalculator} onChange={set('showCalculator')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_plusminus" badge="coral" title="Show +/- Signs" checked={settings.showPlusMinusSign} onChange={set('showPlusMinusSign')} />
+            <Divider />
+            <ToggleRow icon="ic_sf_sun" badge="ocean" title="Show Upcoming Entries" checked={settings.showUpcomingLogs} onChange={set('showUpcomingLogs')} />
+            <Divider />
+            <ToggleRow icon="ic_dime_budget" badge="leaf" title="Income Raises Budget" checked={settings.incomeAddsToBudget} onChange={set('incomeAddsToBudget')} />
+          </Section>
+          <Section title="Reminders" footer="Budget Alerts come at 50%, 80% and 100% of a budget. Bill Reminders come the day before a bill is due.">
             <ToggleRow icon="ic_sf_bell" badge="salmon" title="Daily Reminder" checked={settings.reminderEnabled} onChange={notify('reminderEnabled')} />
             <Divider />
             <Row
@@ -386,13 +445,13 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
               onClick={() => setDialog('reminderTime')}
             />
             <Divider />
-            <ToggleRow icon="ic_dime_budget" badge="apricot" title="Budget Alerts (50/80/100%)" checked={settings.budgetAlerts} onChange={notify('budgetAlerts')} />
+            <ToggleRow icon="ic_dime_budget" badge="apricot" title="Budget Alerts" checked={settings.budgetAlerts} onChange={notify('budgetAlerts')} />
             <Divider />
-            <ToggleRow icon="ic_repeat" badge="ocean" title="Bill Reminders (day before)" checked={settings.billReminders} onChange={notify('billReminders')} />
+            <ToggleRow icon="ic_repeat" badge="ocean" title="Bill Reminders" checked={settings.billReminders} onChange={notify('billReminders')} />
             <Divider />
             <ToggleRow icon="ic_sf_debt" badge="indigo" title="Debt Due Reminders" checked={settings.debtReminders} onChange={notify('debtReminders')} />
             <Divider />
-            <ToggleRow icon="ic_sf_export" badge="mint" title="Monthly Backup Reminder" checked={settings.backupReminder} onChange={notify('backupReminder')} />
+            <ToggleRow icon="ic_sf_tray" badge="mint" title="Monthly Backup Reminder" checked={settings.backupReminder} onChange={notify('backupReminder')} />
           </Section>
           <Section title="Security">
             <Row icon="ic_sf_lock" badge="periwinkle" title="App Lock (PIN)" value={settings.passcode ? 'PIN On' : 'Off'} onClick={() => setDialog('pin')} />
@@ -409,53 +468,31 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
                 {canUseBiometrics && (
                   <>
                     <Divider />
-                    <ToggleRow icon="ic_sf_lock" badge="leaf" title="Unlock with Biometrics" checked={settings.biometricUnlock} onChange={(on) => void toggleBiometrics(on)} />
+                    <ToggleRow icon="ic_fingerprint" badge="leaf" title="Unlock with Biometrics" checked={settings.biometricUnlock} onChange={(on) => void toggleBiometrics(on)} />
                   </>
                 )}
               </>
             )}
           </Section>
-          <Section title="Data">
-            <Row icon="ic_sf_export" badge="mint" title="Back Up" value={lastBackupLabel(lastBackupAt)} onClick={() => void backUp()} />
+          <Section title="Data" footer="A backup is one file with your entries, budgets, debts, accounts and goals. Restoring one replaces everything now in Barya.">
+            <Row icon="ic_sf_tray" badge="blue" title="Back Up" value={lastBackupLabel(lastBackupAt)} onClick={() => void backUp()} />
             <Divider />
-            <Row icon="ic_sf_text_alignleft" badge="leaf" title="Export to Spreadsheet" value="CSV" disabled={transactions.length === 0} onClick={() => void exportCsv()} />
+            <Row icon="ic_sf_arrow_up" badge="indigo" title="Restore From Backup" onClick={() => setDialog('restore')} />
             <Divider />
-            <Row icon="ic_sf_tray" badge="orange" title="Restore From Backup" onClick={() => setDialog('restore')} />
-            <Divider />
-            <Row icon="ic_trash" badge="pink" title="Erase All Data" onClick={() => setDialog('erase')} />
+            <Row icon="ic_sf_export" badge="mint" title="Export to Spreadsheet" value="CSV" disabled={transactions.length === 0} onClick={() => void exportCsv()} />
           </Section>
-          <div style={{ padding: '8px 0', textAlign: 'center', fontSize: 15, color: 'var(--subtitle-text)' }}>Barya · 100% Offline, Ad-Free &amp; Private</div>
-        </div>
-      )}
-
-      {page === 'MORE' && (
-        <div className="settings-page">
-          {header('More')}
-          <Section title="Entry">
-            <Row icon="ic_sf_keyboard" badge="salmon" title="Number Keypad" value={NUMBER_ENTRY.find(([k]) => k === settings.numberEntryMode)![2]} onClick={() => setDialog('numbers')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_calculator" badge="blue" title="Calculator in Keypad" checked={settings.showCalculator} onChange={set('showCalculator')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_sun" badge="ocean" title="Show Upcoming Entries" checked={settings.showUpcomingLogs} onChange={set('showUpcomingLogs')} />
-            <Divider />
-            <ToggleRow icon="ic_dime_budget" badge="leaf" title="Income Raises Budget" checked={settings.incomeAddsToBudget} onChange={set('incomeAddsToBudget')} />
+          <Section title="Delete">
+            <button type="button" className="dime-settings-row pressable-row" style={{ fontSize: 17, color: 'var(--alert-red)' }} onClick={() => setDialog('erase')}>Erase All Data</button>
           </Section>
-          <Section title="Display">
-            <Row icon="ic_sf_font" badge="magenta" title="Font" value={FONTS.find(([k]) => k === settings.appFont)![2]} onClick={() => setDialog('font')} />
-            <Divider />
-            <Row icon="ic_calendar" badge="apricot" title="First Day of Week" value={settings.startWeekOnMonday ? 'Monday' : 'Sunday'} onClick={() => setDialog('week')} />
-            <Divider />
-            <ToggleRow icon="ic_sf_plusminus" badge="coral" title="Show +/- Signs" checked={settings.showPlusMinusSign} onChange={set('showPlusMinusSign')} />
-            {'vibrate' in navigator && (
-              <>
-                <Divider />
-                <ToggleRow icon="ic_sf_haptics" badge="blue" title="Haptic Feedback" checked={settings.hapticsEnabled} onChange={set('hapticsEnabled')} />
-              </>
-            )}
+          <Section title="Support">
+            <Row icon="ic_coffee" badge="orange" title="Buy Me a Coffee" onClick={onBuyCoffee} />
           </Section>
           <Section title="About">
-            <Row icon="ic_sf_text_alignleft" badge="periwinkle" title="Open-Source Licenses" value={`v${APP_VERSION}`} onClick={() => setDialog('licenses')} />
+            <Row icon="ic_book" badge="periwinkle" title="Open-Source Licenses" onClick={() => setDialog('licenses')} />
+            <Divider />
+            <InfoRow icon="ic_stat_barya" badge="ocean" title="Version" value={APP_VERSION} />
           </Section>
+          <div style={{ textAlign: 'center', fontSize: 15, fontWeight: 500, color: 'var(--subtitle-text)' }}>Barya · 100% Offline, Ad-Free &amp; Private</div>
         </div>
       )}
 
@@ -532,7 +569,7 @@ export const SettingsScreen: React.FC<{ onPickFile: () => void }> = ({ onPickFil
         </DimeAlertDialog>
       )}
       {dialog === 'reminderTime' && <ReminderTimeDialog onDismiss={close} />}
-      {dialog === 'theme' && <ChoiceDialog title="Theme" options={THEMES} selected={settings.themeMode} onSelect={set('themeMode')} onDismiss={close} />}
+      {dialog === 'theme' && <ThemeDialog selected={settings.themeMode} onSelect={set('themeMode')} onDismiss={close} />}
       {dialog === 'font' && <ChoiceDialog title="Font" options={FONTS.map(([k, l]) => [k, l])} selected={settings.appFont} onSelect={set('appFont')} onDismiss={close} />}
       {dialog === 'numbers' && <ChoiceDialog title="Number Entry" options={NUMBER_ENTRY.map(([k, l]) => [k, l])} selected={settings.numberEntryMode} onSelect={set('numberEntryMode')} onDismiss={close} />}
       {dialog === 'week' && <ChoiceDialog title="First Day of Week" options={[[false, 'Sunday'], [true, 'Monday']]} selected={settings.startWeekOnMonday} onSelect={set('startWeekOnMonday')} onDismiss={close} />}

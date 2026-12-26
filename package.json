@@ -1,7 +1,7 @@
 {
   "name": "barya-pwa",
   "private": true,
-  "version": "25.21.11.11",
+  "version": "25.21.11.13",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -11,6 +11,8 @@ import { clearPinFailures, PasscodeLock } from './components/PasscodeLock';
 import { InstallScreen, shouldAskToInstall } from './components/InstallGuide';
 import { Tab, TabBar } from './components/TabBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
+import { CoffeeAskDialog, CoffeeQrDialog } from './components/CoffeeDialogs';
+import { opened, saveCoffee, shouldAsk } from './coffee';
 import { checkReminders } from './reminders';
 
 const PICKER_GRACE_MS = 3 * 60_000;
@@ -26,6 +28,10 @@ const BaryaAppInner: React.FC = () => {
   const [planTarget, setPlanTarget] = useState<PlanTarget | null>(null);
   const hiddenAt = useRef(0);
   const pickingUntil = useRef(0);
+  const [coffee, setCoffee] = useState<'ask' | 'qr' | null>(null);
+  const coffeeChecked = useRef(false);
+  /** Opened from a shortcut or a notification, to do something. */
+  const sentHere = useRef(new URLSearchParams(location.search).has('open'));
 
   useEffect(() => {
     if (ready && !settings.passcode) {
@@ -107,6 +113,33 @@ const BaryaAppInner: React.FC = () => {
     };
   }, [ready, hasCompletedWelcome, app.budgets, app.transactions, app.debts]);
 
+  // The coffee pop-up: at most once per launch, after any lock, and never when a shortcut or notification opened the app.
+  const inUse = ready && hasCompletedWelcome && !askInstall && !(settings.passcode && locked);
+  const idle = useRef(true);
+  idle.current = tab === 'LOG' && !sheet;
+  useEffect(() => {
+    if (!inUse || coffeeChecked.current) return;
+    const state = saveCoffee((s) => opened(s, app.today));
+    if (sentHere.current || !shouldAsk(state, app.today)) {
+      coffeeChecked.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      coffeeChecked.current = true;
+      // Someone already doing something isn't interrupted; it can wait for another launch.
+      if (!idle.current || document.querySelector('[role=dialog]')) return;
+      setCoffee('ask');
+      saveCoffee((s) => ({ ...s, lastAsked: app.today }));
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inUse]);
+  const buyCoffee = () => {
+    saveCoffee((s) => ({ ...s, qrOpened: app.today }));
+    setCoffee('qr');
+  };
+  const onPickFile = () => { pickingUntil.current = Date.now() + PICKER_GRACE_MS; };
+
   if (!ready) return <div style={{ minHeight: '100dvh', background: 'var(--primary-bg)' }} />;
 
   if (askInstall) return <InstallScreen hasEntries={hasCompletedWelcome} onSkip={() => setAskInstall(false)} />;
@@ -135,7 +168,7 @@ const BaryaAppInner: React.FC = () => {
         {tab === 'LOG' && <LogScreen onAdd={() => openNew()} onEdit={openEdit} />}
         {tab === 'INSIGHTS' && <InsightsScreen onEdit={openEdit} />}
         {tab === 'PLAN' && <PlanScreen target={locked ? null : planTarget} onTargetHandled={() => setPlanTarget(null)} />}
-        {tab === 'SETTINGS' && <SettingsScreen onPickFile={() => { pickingUntil.current = Date.now() + PICKER_GRACE_MS; }} />}
+        {tab === 'SETTINGS' && <SettingsScreen onPickFile={onPickFile} onBuyCoffee={buyCoffee} />}
       </main>
 
       <TabBar tab={tab} onSelect={setTab} onAdd={openNew} incomeTracking={settings.incomeTracking} onLongPress={() => triggerHaptic(settings.hapticsEnabled, 20)} />
@@ -144,6 +177,10 @@ const BaryaAppInner: React.FC = () => {
         <AddTransactionSheet editing={editing} initialType={sheet.type} onClose={() => setSheet(null)} />
       )}
       {!hasCompletedWelcome && <WelcomeScreen />}
+      {coffee === 'ask' && (
+        <CoffeeAskDialog onBuy={buyCoffee} onLater={() => setCoffee(null)} onNever={() => { saveCoffee((s) => ({ ...s, off: true })); setCoffee(null); }} />
+      )}
+      {coffee === 'qr' && <CoffeeQrDialog onDismiss={() => setCoffee(null)} onSaving={onPickFile} />}
 
       {toast && (
         <div className="dime-snackbar" role="status">

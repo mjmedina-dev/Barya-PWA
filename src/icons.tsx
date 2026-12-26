@@ -916,6 +916,20 @@ export const ICONS = {
       }
     ]
   },
+  "ic_book": {
+    "viewBox": "0 0 18 20",
+    "paths": [
+      { "d": "M1,16.5V3A2,2 0,0 1,3 1H17V15H3A2,2 0,0 0,1 17A2,2 0,0 0,3 19H17M5,5.5H13M5,9H10", "stroke": "currentColor", "strokeWidth": 1.6, "strokeLinecap": "round", "strokeLinejoin": "round" }
+    ]
+  },
+  "ic_coffee": {
+    "viewBox": "0 0 20 20",
+    "paths": [
+      { "d": "M3,7.5H14V13.2C14,15.3 12.3,17 10.2,17H6.8C4.7,17 3,15.3 3,13.2Z", "fill": "currentColor" },
+      { "d": "M14,9H15.2C16.6,9 17.6,10 17.6,11.4C17.6,12.8 16.6,13.8 15.2,13.8H13.8", "stroke": "currentColor", "strokeWidth": 1.6, "strokeLinecap": "round" },
+      { "d": "M6.4,5.2V2.8M10.6,5.2V2.8", "stroke": "currentColor", "strokeWidth": 1.6, "strokeLinecap": "round" }
+    ]
+  },
   "tab_settings": {
     "viewBox": "0 0 24 24",
     "paths": [

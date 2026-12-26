@@ -52,6 +52,21 @@ export class Ledger {
   transfersOf(debtId: number): Transfer[] {
     return this.transfers.filter((t) => t.debtId === debtId);
   }
+  /** Everything the debt is made of that was logged: a loan entry or transfer, and the expenses. */
+  originsOf(debtId: number): Transaction[] {
+    return this.entriesOf(debtId).filter((t) => t.debtPart === 'ORIGIN');
+  }
+  startsOf(debtId: number): number {
+    return this.originsOf(debtId).length + this.transfersOf(debtId).length;
+  }
+  /** The entry the debt began with. Null when that was a transfer, or wasn't logged. */
+  originOf(debtId: number): Transaction | null {
+    const origins = this.originsOf(debtId);
+    const loan = origins.find((t) => this.isLoan(t));
+    if (loan) return loan;
+    if (this.transfersOf(debtId).length) return null;
+    return [...origins].sort((a, b) => a.dateEpochDay - b.dateEpochDay || a.createdAtMillis - b.createdAtMillis || a.id - b.id)[0] ?? null;
+  }
   systemKey(tx: Transaction): string | null | undefined {
     return this.categories.find((c) => c.id === tx.categoryId)?.systemKey;
   }
@@ -93,6 +108,38 @@ export function withPaid(debt: Debt, paid: number): Debt {
     isSettled: settled,
     paidBeforeSettle: settled && debt.isSettled ? debt.paidBeforeSettle : null
   };
+}
+
+/** [debt] owing [total] in all, never less than what's been paid. */
+function withTotal(debt: Debt, total: number): Debt {
+  return withPaid({ ...debt, totalAmount: Math.max(roundToCents(total), debt.paidAmount, 0.01) }, debt.paidAmount);
+}
+
+/** The unsettled debts to the managed account [accountId], which more can be added to. Newest first. */
+export function openDebtsTo(debts: Debt[], accountId: number): Debt[] {
+  return debts
+    .filter((d) => d.direction === 'I_OWE' && d.managedAccountId === accountId && !d.isSettled)
+    .sort((a, b) => b.createdEpochDay - a.createdEpochDay || b.id - a.id);
+}
+
+function debtFor(ledger: Ledger, expense: Transaction, held: Account): Debt {
+  return {
+    id: 0, personName: held.name, note: ledger.label(expense), emoji: held.type.emoji, colorHex: 0xFF279AF4,
+    totalAmount: roundToCents(expense.amount), paidAmount: 0, direction: 'I_OWE', createdEpochDay: expense.dateEpochDay,
+    dueEpochDay: null, isSettled: false, paidBeforeSettle: null, managedAccountId: held.id
+  };
+}
+
+/**
+ * What saves a new [expense] that the managed account [held] paid for: owed back to it as a new debt, or added to
+ * the one with id [ontoId] while that is still open.
+ */
+export function spend(ledger: Ledger, expense: Transaction, held: Account, ontoId: number | null = null): LedgerChange {
+  const onto = openDebtsTo(ledger.debts, held.id).find((d) => d.id === ontoId);
+  return change({
+    debts: [onto ? withTotal(onto, onto.totalAmount + expense.amount) : debtFor(ledger, expense, held)],
+    transactions: [{ ...expense, debtId: onto?.id ?? NEW_DEBT, debtPart: 'ORIGIN', debtPair: null }]
+  });
 }
 
 function counterpart(ledger: Ledger, debt: Debt, payment: Transaction, pair: number, unlogged = false): Transaction | null {
@@ -157,12 +204,16 @@ export function borrow(ledger: Ledger, debt: Debt, intoId: number | null, deduct
   return { ...moneyOut(ledger, debt, NEW_DEBT, intoId, deduct), debts: [debt] };
 }
 
-/** Records how an existing [debt]'s money left its managed account anew. One that began with an expense stays as it is. */
+/**
+ * Records how an existing [debt]'s money left its managed account anew. One that began with an expense stays as it
+ * is, and expenses added to it since aren't part of what was borrowed.
+ */
 export function setBorrowed(ledger: Ledger, debt: Debt, intoId: number | null, deduct: boolean): LedgerChange {
-  const entry = ledger.entriesOf(debt.id).find((e) => e.debtPart === 'ORIGIN');
+  const entry = ledger.originOf(debt.id);
   if (entry && !ledger.isLoan(entry)) return change();
   const moves = ledger.transfersOf(debt.id);
-  const next = moneyOut(ledger, debt, debt.id, intoId, deduct);
+  const added = ledger.originsOf(debt.id).reduce((s, t) => (ledger.isLoan(t) ? s : s + t.amount), 0);
+  const next = moneyOut(ledger, { ...debt, totalAmount: debt.totalAmount - added }, debt.id, intoId, deduct);
   const nextEntry = next.transactions.map((t) => (entry ? { ...t, id: entry.id, createdAtMillis: entry.createdAtMillis } : t));
   const nextMoves = next.transfers.map((t) => (moves[0] ? { ...t, id: moves[0].id, createdAtMillis: moves[0].createdAtMillis } : t));
   const kept = new Set(nextMoves.map((m) => m.id));
@@ -190,13 +241,19 @@ function removeWithEntries(ledger: Ledger, debt: Debt): LedgerChange {
 }
 
 /**
- * Deleting an entry. A payment goes with its other side, and what it paid is owed again. The entry a debt began
- * with goes with the debt and everything recorded for it.
+ * Deleting an entry. A payment goes with its other side, and what it paid is owed again. One of several things a
+ * debt is made of is no longer owed; the only one goes with the debt and everything recorded for it.
  */
 export function deleteEntry(ledger: Ledger, tx: Transaction): LedgerChange {
   const debt = ledger.debt(tx.debtId);
   if (!debt) return change({ deletedTransactionIds: new Set([tx.id]) });
-  if (tx.debtPart === 'ORIGIN') return removeWithEntries(ledger, debt);
+  if (tx.debtPart === 'ORIGIN') {
+    // More may be owed than was logged: an expense added to a debt recorded without an entry is only a part of it.
+    const part = ledger.startsOf(debt.id) > 1 || (!ledger.isLoan(tx) && debt.totalAmount - tx.amount > 0.005);
+    return part
+      ? change({ debts: [withTotal(debt, debt.totalAmount - tx.amount)], deletedTransactionIds: new Set([tx.id]) })
+      : removeWithEntries(ledger, debt);
+  }
   const entries = paired(ledger, tx);
   const payment = paymentIn(entries);
   return change({
@@ -205,10 +262,13 @@ export function deleteEntry(ledger: Ledger, tx: Transaction): LedgerChange {
   });
 }
 
-/** Undoing a transfer: one made by borrowing takes its debt with it. */
+/** Undoing a transfer: one made by borrowing takes its debt with it, except for expenses added to that since. */
 export function deleteTransfer(ledger: Ledger, transfer: Transfer): LedgerChange {
   const debt = ledger.debt(transfer.debtId);
   if (!debt) return change({ deletedTransferIds: new Set([transfer.id]) });
+  if (ledger.startsOf(debt.id) > 1) {
+    return change({ debts: [withTotal(debt, debt.totalAmount - transfer.amount)], deletedTransferIds: new Set([transfer.id]) });
+  }
   return removeWithEntries(ledger, debt);
 }
 
@@ -223,7 +283,8 @@ export function deleteDebt(ledger: Ledger, debt: Debt, undoEntries: boolean): Le
   const kept = entries.filter((e) => !goneIds.has(e.id));
   const moves = ledger.transfersOf(debt.id);
   return change({
-    transactions: kept.map((e) => ({ ...e, debtId: null, debtPart: null, debtPair: null })),
+    // An expense a managed account paid for keeps its part, so it goes on counting as the user's spending.
+    transactions: kept.map((e) => ({ ...e, debtId: null, debtPart: e.debtPart === 'ORIGIN' && !ledger.isLoan(e) ? 'ORIGIN' : null, debtPair: null })),
     transfers: undoEntries ? [] : moves.map((m) => ({ ...m, debtId: null })),
     deletedDebtIds: new Set([debt.id]),
     deletedTransactionIds: goneIds,
@@ -271,7 +332,8 @@ function sameDebt(a: Debt, b: Debt): boolean {
 /**
  * Saving a changed entry: [edited] replaces the one with its id, and what is linked to it follows. A payment's
  * other side takes its amount and day, and the debt what it paid. The entry a debt began with passes on its
- * amount, day, note and account. [pair] links a payment to an other side it gains.
+ * amount, day, note and account; one of several, only its amount, and moved to another account it leaves the debt.
+ * [pair] links a payment to an other side it gains.
  */
 export function editEntry(ledger: Ledger, edited: Transaction, pair: number): LedgerChange {
   const old = ledger.transactions.find((t) => t.id === edited.id);
@@ -280,16 +342,25 @@ export function editEntry(ledger: Ledger, edited: Transaction, pair: number): Le
   const debt = ledger.debt(old.debtId);
   if (!debt) return change({ transactions: [tx] });
   if (old.debtPart === 'ORIGIN') {
-    const total = Math.max(roundToCents(debt.totalAmount + tx.amount - old.amount), Math.max(debt.paidAmount, 0.01));
+    const alone = ledger.startsOf(debt.id) <= 1 && (ledger.isLoan(old) || debt.totalAmount - old.amount <= 0.005);
+    if (!alone && (tx.accountId ?? null) !== (old.accountId ?? null) && !ledger.isLoan(old)) {
+      // The rest is still owed to the account that paid for it; this is owed to the new one, if that's managed.
+      const rest = withTotal(debt, debt.totalAmount - old.amount);
+      const held = ledger.accounts.find((a) => a.id === tx.accountId && a.isHeld);
+      return held
+        ? change({ debts: [rest, debtFor(ledger, tx, held)], transactions: [{ ...tx, debtId: NEW_DEBT }] })
+        : change({ debts: [rest], transactions: [{ ...tx, debtId: null, debtPart: null }] });
+    }
+    const total = Math.max(roundToCents(debt.totalAmount + tx.amount - old.amount), debt.paidAmount, 0.01);
     let next: Debt = {
       ...debt,
       totalAmount: total,
-      createdEpochDay: tx.dateEpochDay,
-      note: !ledger.isLoan(old) && debt.note === ledger.label(old) ? ledger.label(tx) : debt.note
+      createdEpochDay: alone ? tx.dateEpochDay : debt.createdEpochDay,
+      note: alone && !ledger.isLoan(old) && debt.note === ledger.label(old) ? ledger.label(tx) : debt.note
     };
     if (!same(total, debt.totalAmount)) next = withPaid(next, debt.paidAmount);
     // An expense is owed back to the account that paid for it, if that one is managed.
-    if (tx.accountId !== old.accountId && !ledger.isLoan(old)) next = owedTo(ledger, next, old.accountId, tx.accountId);
+    if ((tx.accountId ?? null) !== (old.accountId ?? null) && !ledger.isLoan(old)) next = owedTo(ledger, next, old.accountId, tx.accountId);
     return change({ debts: sameDebt(next, debt) ? [] : [next], transactions: [tx] });
   }
   const others = paired(ledger, old).filter((t) => t.id !== old.id);

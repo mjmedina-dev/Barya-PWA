@@ -7,10 +7,10 @@ import {
   isOwnEntry, MONTHS_LONG, MONTHS_SHORT, nextCharge, periodRange, splitCurrency, ymdToEpochDay
 } from '../analytics';
 import { REPEAT_SHORT } from '../labels';
-import { InsightsCard } from '../components/Cards';
+import { ChangeLabel, EmptyPage, InsightsCard } from '../components/Cards';
 import { CashFlowChart, CashPoint, ChartBucket, ShareBar, SpendingChart } from '../components/Charts';
 import {
-  CategoryIcon, DimeCalendar, DimeDualAmountText, DimeEmptyState, DimeGlassCircleButton, DimeSheet, GlassSegmentedPicker, SheetHeader, TitleMenu, TransactionRow
+  CategoryIcon, DimeCalendar, DimeDualAmountText, DimeGlassCircleButton, DimeSheet, GlassSegmentedPicker, SheetHeader, TitleMenu, TransactionRow
 } from '../components/DimePrimitives';
 
 type Frame = 'WEEK' | 'MONTH' | 'YEAR' | 'CUSTOM';
@@ -239,9 +239,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
     return (
       <div>
         {header}
-        <div style={{ minHeight: 'calc(100dvh - 78px - env(safe-area-inset-top, 0px))', paddingTop: 64, paddingBottom: 'var(--tab-clearance)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <DimeEmptyState icon="ic_sf_chart_bar" title="No insights yet" />
-        </div>
+        <EmptyPage icon="ic_sf_chart_bar" title="No insights yet" />
       </div>
     );
   }
@@ -299,12 +297,7 @@ export const InsightsScreen: React.FC<{ onEdit: (tx: Transaction) => void }> = (
               <span style={{ fontSize: 17, fontWeight: 500, color: 'var(--subtitle-text)', paddingBottom: 7, flexShrink: 0 }}>spent</span>
             </div>
             {forecast != null && <div className="ellipsis card-sub" style={{ marginTop: 2 }}>On track for {money(forecast)}</div>}
-            {change !== 0 && (
-              <div className="row" style={{ marginTop: 2, fontSize: 15, fontWeight: 500, color: change > 0 ? 'var(--alert-red)' : 'var(--income-green)' }}>
-                <DimeIcon name="ic_sf_arrow_up" size={13} style={{ width: 11, transform: change > 0 ? undefined : 'rotate(180deg)' }} />
-                <span className="ellipsis">&nbsp;{Math.abs(change)}% {change > 0 ? 'more' : 'less'} than {previousName}</span>
-              </div>
-            )}
+            {change !== 0 && <ChangeLabel percent={change} previous={previousName} />}
             <SpendingChart bars={bars} average={average} emptyText={isCurrent ? 'Nothing spent yet' : 'No spending in this period'} money={money} onSelect={openBar} />
           </InsightsCard>
         </div>

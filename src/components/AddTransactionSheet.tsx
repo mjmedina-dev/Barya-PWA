@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Account, argbToCss, CATEGORY_COLORS, readableOn, RepeatCycle, SYSTEM_KEY_DEBT, SYSTEM_KEY_HELD, Transaction, TransactionType } from '../types';
-import { amountInputText, canHoldMoney, epochDayToYmd, evaluateCalculatorExpression, formatCurrency, groupThousands, roundToCents } from '../analytics';
+import { amountInputText, canHoldMoney, debtRemaining, epochDayToYmd, evaluateCalculatorExpression, formatCurrency, groupThousands, roundToCents } from '../analytics';
 import { REPEAT_CYCLES, REPEAT_LABEL, TYPE_OPTIONS } from '../labels';
+import { openDebtsTo } from '../debtLedger';
 import { useBarya } from '../store';
 import { DimeIcon } from '../icons';
 import {
+  ChoiceRow,
   DeleteDialog,
   DimeAlertDialog,
   DimeDatePickerDialog,
@@ -25,7 +27,7 @@ const OPERATORS = '+−×÷';
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** "Today", "Yesterday", "Tomorrow", else "Mon, 3 Feb". */
-function sheetDate(day: number, today: number) {
+function sheetDate(day: number, today = NaN) {
   if (day === today) return 'Today';
   if (day === today - 1) return 'Yesterday';
   if (day === today + 1) return 'Tomorrow';
@@ -44,7 +46,7 @@ interface Props {
 export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'EXPENSE', onClose }) => {
   const {
     categories, accounts, transactions, transactionsById, settings, currency, today,
-    saveTransaction, saveTransactionAsDebt, deleteTransaction, stopRepeating, addCategory, showToast
+    saveTransaction, saveTransactionAsDebt, deletesDebt, debts, deleteTransaction, stopRepeating, addCategory, showToast
   } = useBarya();
   const [closing, setClosing] = useState(false);
   // Slides the sheet down first, then removes it, instead of it vanishing in one frame.
@@ -74,7 +76,7 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   const [accountId, setAccountId] = useState<number | null>(() => {
     if (editing) return editing.accountId ?? null;
     const own = accounts.filter((a) => !a.isHeld);
-    return transactions.find((t) => own.some((a) => a.id === t.accountId))?.accountId ?? own[0]?.id ?? accounts[0]?.id ?? null;
+    return transactions.find((t) => own.some((a) => a.id === t.accountId))?.accountId ?? own[0]?.id ?? null;
   });
   const [operators, setOperators] = useState(false);
   const [menu, setMenu] = useState<'repeat' | 'account' | null>(null);
@@ -84,7 +86,9 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
   const done = useRef(false);
 
   // An entry that belongs to a debt keeps its type, and a loan or payment its category too.
-  const typeLocked = editing?.debtPart != null;
+  /** The open debt to that account the expense is added to; null makes a new one. */
+  const [ontoId, setOntoId] = useState<number | null>(null);
+  const typeLocked = editing?.debtId != null;
   const categoryLocked = typeLocked && categories.some((c) => c.id === editing?.categoryId && c.systemKey === SYSTEM_KEY_DEBT);
   const onManaged = accounts.some((a) => a.id === accountId && a.isHeld);
   // Built-in categories are only set by their own flows: anything picked into them by hand would silently drop out of
@@ -185,7 +189,8 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
       repeatCycle: repeat,
       templateId: editing?.templateId ?? null,
       lastGeneratedEpochDay:
-        last == null || editing!.dateEpochDay !== date ? null : editing!.repeatCycle === 'NONE' ? Math.max(last, today) : last,
+        // Moved to another day before it repeated, it starts over; after, what it logged isn't logged again.
+        last == null || (editing!.dateEpochDay !== date && !transactions.some((t) => t.templateId === editing!.id)) ? null : editing!.repeatCycle === 'NONE' ? Math.max(last, today) : last,
       accountId: account?.id ?? null,
       debtId: editing?.debtId ?? null,
       debtPart: editing?.debtPart ?? null,
@@ -480,19 +485,39 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
         )}
       </div>
 
-      {askDebt && (
+      {askDebt && (() => {
+        // Several expenses can be owed as one debt.
+        const open = openDebtsTo(debts, askDebt.held.id);
+        const onto = open.find((d) => d.id === ontoId);
+        const money = (v: number) => formatCurrency(v, currency);
+        return (
         <DimeAlertDialog
           title="Record as Debt?"
           onDismiss={() => { setAskDebt(null); done.current = false; }}
           dismissLabel="No"
           onDismissButton={() => { const { entry } = askDebt; setAskDebt(null); saveTransaction(entry); close(); }}
-          confirmLabel="Record as Debt"
-          onConfirm={() => { const { entry, held } = askDebt; setAskDebt(null); saveTransactionAsDebt(entry, held); close(); }}
+          confirmLabel={onto ? 'Add to Debt' : 'Record as Debt'}
+          onConfirm={() => { const { entry, held } = askDebt; setAskDebt(null); saveTransactionAsDebt(entry, held, onto?.id ?? null); close(); }}
         >
-          {`${askDebt.held.name} is a managed account. Record this expense of ${formatCurrency(askDebt.entry.amount, currency)} as an amount owed to ${askDebt.held.name}? It will be added to Debts.`}
-          {askDebt.entry.repeatCycle !== 'NONE' ? ' Only this first transaction is recorded as a debt.' : ''}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <span>
+              {`${askDebt.held.name} is a managed account. Record this expense of ${money(askDebt.entry.amount)} as an amount owed to ${askDebt.held.name}?`}
+              {open.length ? '' : ' It will be added to Debts.'}
+              {askDebt.entry.repeatCycle !== 'NONE' ? ' Only this first transaction is recorded as a debt.' : ''}
+            </span>
+            {open.length > 0 && (
+              <div>
+                <ChoiceRow label="New Debt" selected={!onto} onClick={() => setOntoId(null)} />
+                {open.map((d) => (
+                  <ChoiceRow key={d.id} label={d.note.trim() || `Debt from ${sheetDate(d.createdEpochDay)}`} detail={money(debtRemaining(d))} selected={onto === d} onClick={() => setOntoId(d.id)} />
+                ))}
+              </div>
+            )}
+            {onto && <span>You will owe {money(roundToCents(debtRemaining(onto) + askDebt.entry.amount))} on this debt.</span>}
+          </div>
         </DimeAlertDialog>
-      )}
+        );
+      })()}
       {dialog === 'stop' && series && (
         <DeleteDialog
           title="Stop Repeating?"
@@ -506,9 +531,11 @@ export const AddTransactionSheet: React.FC<Props> = ({ editing, initialType = 'E
         <DeleteDialog
           title={editing.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
           message={
-            editing.debtPart === 'ORIGIN'
-              ? 'The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting.'
-              : editing.debtPart
+            editing.debtId != null && editing.debtPart === 'ORIGIN'
+              ? deletesDebt(editing)
+                ? 'The debt recorded with this transaction and its payments will also be deleted. You can undo this right after deleting.'
+                : 'This amount will also be removed from the debt it belongs to. You can undo this right after deleting.'
+              : editing.debtId != null && editing.debtPart
                 ? 'This payment will be removed from the debt, along with its matching transaction if there is one. You can undo this right after deleting.'
                 : 'You can undo this right after deleting.'
           }

@@ -376,7 +376,7 @@ export const AccountEditor: React.FC<{
       </DimeAlertDialog>
       {dialog === 'type' && <NewTypeDialog onDismiss={() => setDialog(null)} onCreate={(t) => { setType(t); setDialog(null); }} />}
       {dialog === 'delete' && onDelete && (
-        <DeleteDialog title="Delete Account?" message={balanceWarning + budgetNote} onDismiss={() => setDialog(null)} onDelete={onDelete} />
+        <DeleteDialog title="Delete Account?" message={balanceWarning + budgetNote + (isIncluded(initial) ? '' : ' Its past transactions will start counting in your totals and budgets.')} onDismiss={() => setDialog(null)} onDelete={onDelete} />
       )}
     </>
   );

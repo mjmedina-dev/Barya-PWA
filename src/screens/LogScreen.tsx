@@ -14,6 +14,7 @@ import {
   periodRange,
   splitCurrency
 } from '../analytics';
+import { EmptyPage } from '../components/Cards';
 import { PERIODS, SUMMARY_MODES, TYPE_OPTIONS } from '../labels';
 import { EntryRow, nameOf, UndoTransferDialog } from '../components/Entries';
 import {
@@ -152,6 +153,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
   const setMode = (next: typeof mode) => updateSettings((s) => ({ ...s, logSummaryMode: next }));
   const showUpcoming = !searching && filter === 'ALL' && settings.showUpcomingLogs && upcoming.length > 0;
 
+  const isPreview = (t: Transaction) => transactionsById.get(t.id)?.dateEpochDay !== t.dateEpochDay;
   const centered = (node: React.ReactNode) => (
     <div style={{ minHeight: 'calc(100dvh - 64px - env(safe-area-inset-top, 0px))', paddingBottom: 'calc(72px + env(safe-area-inset-bottom, 0px))', display: 'flex', alignItems: 'center' }}>{node}</div>
   );
@@ -242,7 +244,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
       </div>
 
       {transactions.length === 0 && transfers.length === 0 && !searching ? (
-        centered(<DimeEmptyState icon="ic_sf_tray" title="No transactions yet" />)
+        <EmptyPage icon="ic_sf_tray" title="No transactions yet" />
       ) : searching && !q ? (
         centered(<DimeEmptyState icon="ic_search" title="Search by note, category, amount or date" />)
       ) : (
@@ -328,7 +330,8 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
                     tx={t}
                     future={day > today}
                     onClick={() => edit(t)}
-                    onSwipeDelete={(sure) => (sure && !t.debtPart ? deleteWithUndo(t) : setDeleting(t))}
+                    // A repeating entry's next date isn't an entry yet: swiping it would delete the one it repeats from.
+                    onSwipeDelete={isPreview(t) ? undefined : (sure) => (sure && t.debtId == null ? deleteWithUndo(t) : setDeleting(t))}
                   />
                 ))}
                 {moves.map((t) => (
@@ -351,7 +354,7 @@ export const LogScreen: React.FC<{ onAdd: () => void; onEdit: (tx: Transaction) 
       {deleting && (
         <DeleteDialog
           title={deleting.type === 'INCOME' ? 'Delete Income?' : 'Delete Expense?'}
-          message={deleting.debtPart ? 'It belongs to a debt, which changes with it. You can undo this right after deleting.' : 'You can undo this right after deleting.'}
+          message={deleting.debtId != null ? 'It belongs to a debt, which changes with it. You can undo this right after deleting.' : 'You can undo this right after deleting.'}
           onDismiss={() => setDeleting(null)}
           onDelete={() => { const t = deleting; setDeleting(null); deleteWithUndo(t); }}
         />

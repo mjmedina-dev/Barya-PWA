@@ -69,7 +69,10 @@ interface BaryaContextValue {
   updateSettings: (updater: (s: AppSettings) => AppSettings) => void;
   saveTransaction: (tx: Omit<Transaction, 'id' | 'createdAtMillis'> & { id?: number; createdAtMillis?: number }) => void;
   /** Saves a new expense on a managed account and adds what it took as owed back to that account, under I Owe. */
-  saveTransactionAsDebt: (tx: Omit<Transaction, 'id' | 'createdAtMillis'>, held: Account) => void;
+  /** Saves an expense a managed account paid for as owed to it: a new debt, or added to the open one [ontoId]. */
+  saveTransactionAsDebt: (tx: Omit<Transaction, 'id' | 'createdAtMillis'>, held: Account, ontoId: number | null) => void;
+  /** Whether deleting [tx] takes the debt it belongs to with it. */
+  deletesDebt: (tx: Transaction) => boolean;
   /** Deletes an entry with what is linked to it; the result brings it all back. */
   deleteTransaction: (id: number) => (() => void) | null;
   stopRepeating: (rootId: number) => void;
@@ -131,6 +134,8 @@ export interface DebtOrigin {
   accountId: number | null;
   spent: boolean;
   transferFrom: number | null;
+  /** The debt is made of more than one entry or transfer, so it has no one account. */
+  several: boolean;
 }
 
 /** Saves a ledger change in one step: deletions first, then debts, then the entries and transfers linked to them. */
@@ -334,19 +339,13 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   };
 
-  const saveTransactionAsDebt: BaryaContextValue['saveTransactionAsDebt'] = (tx, held) => {
-    setState((prev) => {
-      const category = prev.categories.find((c) => c.id === tx.categoryId)?.name ?? '';
-      return applyLedgerTo(prev, ledgerChange({
-        debts: [{
-          id: 0, personName: held.name, note: tx.note.trim() ? tx.note : category, emoji: held.type.emoji,
-          colorHex: 0xFF279AF4, totalAmount: roundToCents(tx.amount), paidAmount: 0, direction: 'I_OWE',
-          createdEpochDay: tx.dateEpochDay, dueEpochDay: null, isSettled: false, paidBeforeSettle: null, managedAccountId: held.id
-        }],
-        transactions: [{ ...tx, id: 0, createdAtMillis: Date.now(), debtId: NEW_DEBT, debtPart: 'ORIGIN' }]
-      }));
-    });
+  const saveTransactionAsDebt: BaryaContextValue['saveTransactionAsDebt'] = (tx, held, ontoId) => {
+    setState((prev) => withDueRecurring(
+      applyLedgerTo(prev, DebtLedger.spend(ledgerOf(prev), { ...tx, id: 0, createdAtMillis: Date.now() }, held, ontoId)), today
+    ));
   };
+
+  const deletesDebt = (tx: Transaction) => DebtLedger.deleteEntry(ledgerOf(stateRef.current), tx).deletedDebtIds.size > 0;
 
   const deleteTransaction = (id: number): (() => void) | null => {
     const now = stateRef.current;
@@ -402,11 +401,18 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const category = b.categoryId ?? null;
       const target = b.id || prev.budgets.find((x) => (x.categoryId ?? null) === category)?.id;
       if (target) {
+        const before = prev.budgets.find((x) => x.id === target);
+        const cycle = (x: Omit<Budget, 'id'>) => [x.period, x.cycleAnchor, x.cycleDay ?? '', x.customStartEpochDay ?? ''].join('|');
+        // When the overall budget's cycle changes, category budgets that shared it follow; ones with their own keep it.
+        const follows = (x: Budget) => category == null && x.categoryId != null && before != null && cycle(before) !== cycle(b) && cycle(x) === cycle(before);
         return {
           ...prev,
           budgets: prev.budgets
             .filter((x) => x.id === target || (x.categoryId ?? null) !== category)
-            .map((x) => (x.id === target ? { ...b, id: x.id, limitAmount } : x))
+            .map((x) => {
+              if (x.id === target) return { ...b, id: x.id, limitAmount };
+              return follows(x) ? { ...x, period: b.period, cycleAnchor: b.cycleAnchor, cycleDay: b.cycleDay, customStartEpochDay: b.customStartEpochDay } : x;
+            })
         };
       }
       return { ...prev, budgets: [...prev.budgets, { ...b, id: prev.nextId, limitAmount }], nextId: prev.nextId + 1 };
@@ -508,23 +514,24 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const debtOrigin = (debt: Debt): DebtOrigin | null => {
     const ledger = ledgerOf(stateRef.current);
-    const entry = ledger.entriesOf(debt.id).find((e) => e.debtPart === 'ORIGIN');
+    const several = ledger.startsOf(debt.id) > 1;
+    const entry = ledger.originOf(debt.id);
     if (entry) {
       // Taken out of the managed account without saying where it went.
       if (debt.direction === 'I_OWE' && ledger.isLoan(entry) && entry.type === 'EXPENSE') {
-        return { accountId: null, spent: false, transferFrom: entry.accountId ?? null };
+        return { accountId: null, spent: false, transferFrom: entry.accountId ?? null, several };
       }
-      return { accountId: entry.accountId ?? null, spent: !ledger.isLoan(entry), transferFrom: null };
+      return { accountId: entry.accountId ?? null, spent: !ledger.isLoan(entry), transferFrom: null, several };
     }
     const move = ledger.transfersOf(debt.id)[0];
-    return move ? { accountId: move.toAccountId, spent: false, transferFrom: move.fromAccountId } : null;
+    return move ? { accountId: move.toAccountId, spent: false, transferFrom: move.fromAccountId, several } : null;
   };
 
   const setDebtAccount = (debt: Debt, accountId: number | null, deduct: boolean) => {
     setState((prev) => {
       // [debt] may carry edits that are still being saved.
       const ledger = new Ledger(prev.debts.map((d) => (d.id === debt.id ? debt : d)), prev.transactions, prev.transfers, prev.categories, prev.accounts);
-      const entry = ledger.entriesOf(debt.id).find((e) => e.debtPart === 'ORIGIN');
+      const entry = ledger.originOf(debt.id);
       const transfer = ledger.transfersOf(debt.id)[0];
       if ((!entry || ledger.isLoan(entry)) && ledger.accounts.some((a) => a.id === debt.managedAccountId)) {
         return applyLedgerTo(prev, DebtLedger.setBorrowed(ledger, debt, accountId, deduct));
@@ -851,6 +858,7 @@ export const BaryaProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateSettings,
         saveTransaction,
         saveTransactionAsDebt,
+        deletesDebt,
         deleteTransaction,
         stopRepeating,
         addCategory,

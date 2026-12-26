@@ -3,7 +3,7 @@ import { useBarya } from '../store';
 import { argbToCss, CATEGORY_COLORS, Goal, GoalMove } from '../types';
 import { addMonthsEpochDay, amountInputText, formatCurrency, formatFullDate, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
 import { nameOf } from './Entries';
-import { CardChip, InsightsCard, PlanEmptyBox } from './Cards';
+import { CardChip, InsightsCard, EmptyPage } from './Cards';
 import {
   AccountDropdown,
   AmountField,
@@ -13,7 +13,6 @@ import {
   DimeBudgetMeter,
   DimeDatePickerDialog,
   DimeDualAmountText,
-  DimeEmptyState,
   EmojiRow,
   FormCard,
   FormDivider,
@@ -37,9 +36,7 @@ export const GoalsContent: React.FC<{ editing: Goal | null; onEdit: (g: Goal | n
   return (
     <>
       {goals.length === 0 ? (
-        <PlanEmptyBox>
-          <DimeEmptyState icon="ic_sf_plus" title={'No savings goals yet.\nCreate a goal to start saving.'} actionLabel="New Goal" onAction={() => onEdit(EMPTY_GOAL)} />
-        </PlanEmptyBox>
+        <EmptyPage icon="ic_sf_plus" title="No savings goals yet" actionLabel="New Goal" onAction={() => onEdit(EMPTY_GOAL)} />
       ) : (
         <div className="plan-list">
           {goals.map((g) => (

@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useBarya } from '../store';
 import { Account, argbToCss, CATEGORY_COLORS, Debt, DebtDirection, DEBT_EMOJIS } from '../types';
 import { amountInputText, canHoldMoney, debtRemaining, formatCurrency, formatShortDate, groupThousands, parseAmountInput, roundToCents, splitCurrency } from '../analytics';
-import { CardChip, InsightsCard, PlanEmptyBox } from './Cards';
+import { CardChip, InsightsCard, EmptyPage } from './Cards';
 import {
   AccountDropdown,
   AmountField,
@@ -61,16 +61,14 @@ export const DebtsContent: React.FC<{ filter: DebtFilter; onFilter: (f: DebtFilt
 
   if (!debts.length) {
     return (
-      <PlanEmptyBox>
-        <DimeEmptyState
-          icon="ic_sf_debt"
-          title="No debts recorded"
-          actionLabel="They Owe Me"
-          onAction={() => onEdit(newDebt('OWED_TO_ME', today))}
-          secondaryLabel="I Owe"
-          onSecondary={() => onEdit(newDebt('I_OWE', today))}
-        />
-      </PlanEmptyBox>
+      <EmptyPage
+        icon="ic_sf_debt"
+        title="No debts recorded"
+        actionLabel="They Owe Me"
+        onAction={() => onEdit(newDebt('OWED_TO_ME', today))}
+        secondaryLabel="I Owe"
+        onSecondary={() => onEdit(newDebt('I_OWE', today))}
+      />
     );
   }
 
@@ -329,9 +327,12 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
     <>
       <DimeAlertDialog title={isNew ? 'Log Debt' : 'Edit Debt'} onDismiss={onDismiss} dismissLabel="Cancel" confirmLabel="Save" confirmDisabled={!(picked || person.trim()) || totalValue <= 0} onConfirm={save}>
         <div className="form-stack">
-          <div style={{ textAlign: 'center' }}>
-            <GlassSegmentedPicker value={direction} options={[['OWED_TO_ME', 'They Owe Me'], ['I_OWE', 'I Owe']]} onSelect={setDirection} />
-          </div>
+          {/* Once money is recorded for it, turning a debt around would leave its entries going the wrong way. */}
+          {(isNew || (!origin && initial.paidAmount <= 0.005)) && (
+            <div style={{ textAlign: 'center' }}>
+              <GlassSegmentedPicker value={direction} options={[['OWED_TO_ME', 'They Owe Me'], ['I_OWE', 'I Owe']]} onSelect={setDirection} />
+            </div>
+          )}
           <AmountField label="Total Amount" symbol={currency.symbol} value={total} onChange={setTotal} />
           <FormCard>
             {lenders.length > 0 && (
@@ -355,8 +356,9 @@ export const DebtEditor: React.FC<{ initial: Debt; onDismiss: () => void }> = ({
               </>
             )}
           </FormCard>
-          {/* An existing debt: where its money came from (lent) or went into (borrowed) can still be changed. */}
-          {!isNew && accounts.length > 0 && (
+          {/* An existing debt: where its money came from (lent) or went into (borrowed) can still be changed.
+              Not once more was added to it: each of those entries has its own. */}
+          {!isNew && accounts.length > 0 && !origin?.several && (
             <>
               <FormCard>
                 <DebtAccountPicker

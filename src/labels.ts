@@ -34,6 +34,6 @@ export const REPEAT_SHORT: Record<RepeatCycle, string> = {
 export const REPEAT_CYCLES = Object.keys(REPEAT_LABEL) as RepeatCycle[];
 
 /** Follows the Android app's versionName. */
-export const APP_VERSION = '25.21.11.11';
+export const APP_VERSION = '25.21.11.13';
 
-export const THEMES: [ThemeMode, string][] = [['SYSTEM', 'System'], ['LIGHT', 'Light'], ['DARK', 'Dark'], ['PINK', 'Pink'], ['COASTAL', 'Coastal']];
+export const THEMES: [ThemeMode, string][] = [['LIGHT', 'Light'], ['DARK', 'Dark'], ['PINK', 'Pink'], ['COASTAL', 'Coastal'], ['SYSTEM', 'System']];

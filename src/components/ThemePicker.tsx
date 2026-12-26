@@ -135,7 +135,7 @@ export const ThemePicker: React.FC<{ selected: ThemeMode; onSelect: (mode: Theme
         </FormCard>
       </div>
       {fill ? (
-        <div ref={box} style={{ flex: 1, minHeight: window.innerHeight < 480 ? 480 : 0, width: '100%', padding: '20px 0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div ref={box} style={{ flex: 1, minHeight: window.innerHeight < 480 ? 480 : 0, width: '100%', padding: '16px 0 22px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <ThemePreview mode={selected} height={height} />
         </div>
       ) : (

@@ -529,11 +529,16 @@ export function calculateBudgetStatus(
   const txSpent = inCycle.filter((t) => t.dateEpochDay <= referenceDay).reduce((s, t) => s + t.amount, 0);
   const scheduled = inCycle.filter((t) => t.dateEpochDay > referenceDay).reduce((s, t) => s + t.amount, 0);
 
+  // A budget on one account counts only what was lent from it.
+  const lentFromIt = budget.sourceAccountId != null
+    ? new Set(allTransactions.filter((t) => t.debtPart === 'ORIGIN' && t.accountId === budget.sourceAccountId).map((t) => t.debtId))
+    : null;
   const lentOut =
     budget.categoryId == null
       ? allDebts
           .filter(
             (d) =>
+              (!lentFromIt || lentFromIt.has(d.id)) &&
               d.direction === 'OWED_TO_ME' &&
               !d.isSettled &&
               Math.max(0, d.totalAmount - d.paidAmount) > 0.005 &&

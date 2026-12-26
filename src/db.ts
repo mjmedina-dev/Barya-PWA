@@ -103,7 +103,8 @@ function ensureDebtCategories(state: PersistedState): PersistedState {
     ...createInitialState(),
     ...state,
     categories,
-    settings: { ...DEFAULT_SETTINGS, ...(state.settings ?? {}) },
+    // New installs start on Light; one from before that with no theme saved stays on System, as it was.
+    settings: Object.assign({}, DEFAULT_SETTINGS, { themeMode: 'SYSTEM' }, state.settings),
     nextId
   };
 }

@@ -6,7 +6,8 @@ import { AccountEditor, AccountsCard, AccountsSheet, EMPTY_ACCOUNT, TransferDial
 import { BudgetEditor, BudgetTile, OverallBudgetCard } from '../components/Budgets';
 import { DebtEditor, DebtFilter, DebtsContent, newDebt } from '../components/Debts';
 import { EMPTY_GOAL, GoalsContent } from '../components/Goals';
-import { DimeEmptyState, GlassSegmentedPicker } from '../components/DimePrimitives';
+import { EmptyPage } from '../components/Cards';
+import { GlassSegmentedPicker } from '../components/DimePrimitives';
 import { DimeIcon } from '../icons';
 
 type Section = 'BUDGETS' | 'DEBTS' | 'GOALS';
@@ -66,6 +67,8 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
     else setDebt(newDebt(debtFilter === 'I_OWE' ? 'I_OWE' : 'OWED_TO_ME', today));
   };
 
+  const accountsCard = <AccountsCard onOpen={() => setShowAccounts(true)} onNewAccount={() => setAccount(EMPTY_ACCOUNT)} onMoveMoney={() => setMoving(true)} />;
+
   return (
     <div>
       <div className="dime-top-bar">
@@ -92,14 +95,18 @@ export const PlanScreen: React.FC<{ target?: PlanTarget | null; onTargetHandled?
       <div key={section} className="dime-page">
         {section === 'GOALS' && <GoalsContent editing={goal} onEdit={setGoal} />}
         {section === 'DEBTS' && <DebtsContent filter={debtFilter} onFilter={setDebtFilter} onEdit={setDebt} />}
-        {section === 'BUDGETS' && (
+        {section === 'BUDGETS' && !overall && perCategory.length === 0 && (
+          <EmptyPage
+            icon="ic_dime_budget"
+            title="No budgets yet"
+            actionLabel="Create Budget"
+            onAction={openNewBudget}
+            above={<div style={{ padding: '10px 16px 0' }}>{accountsCard}</div>}
+          />
+        )}
+        {section === 'BUDGETS' && (overall || perCategory.length > 0) && (
           <div className="plan-list">
-            <div style={{ paddingBottom: 12 }}>
-              <AccountsCard onOpen={() => setShowAccounts(true)} onNewAccount={() => setAccount(EMPTY_ACCOUNT)} onMoveMoney={() => setMoving(true)} />
-            </div>
-            {!overall && perCategory.length === 0 && (
-              <DimeEmptyState icon="ic_dime_budget" title="No budgets yet" actionLabel="Create Budget" onAction={openNewBudget} />
-            )}
+            <div style={{ paddingBottom: 12 }}>{accountsCard}</div>
             {overall && <OverallBudgetCard status={overall} onClick={() => setBudget(overall.budget)} />}
             {perCategory.length > 0 && (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 12 }}>

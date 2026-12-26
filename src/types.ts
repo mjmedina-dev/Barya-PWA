@@ -6,7 +6,7 @@ export type LogSummaryMode = 'TOTAL_SPENT' | 'TOTAL_INCOME' | 'NET_TOTAL';
 export type NumberEntryMode = 'DECIMAL' | 'CENTS_SHIFT';
 export type BudgetPeriod = 'DAILY' | 'WEEKLY' | 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type BudgetCycleAnchor = 'STARTS_ON' | 'ENDS_ON';
-export type ThemeMode = 'SYSTEM' | 'LIGHT' | 'DARK' | 'PINK' | 'COASTAL';
+export type ThemeMode = 'LIGHT' | 'DARK' | 'PINK' | 'COASTAL' | 'SYSTEM';
 export type AppFontChoice = 'ROUNDED' | 'ATKINSON' | 'SYSTEM';
 export type MoneySource = 'CASH' | 'DEBIT_CARD' | 'CREDIT_CARD' | 'E_WALLET' | 'BANK' | 'SAVINGS';
 
@@ -273,7 +273,7 @@ export interface AppSettings {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   currencyCode: 'PHP',
-  themeMode: 'SYSTEM',
+  themeMode: 'LIGHT',
   appFont: 'ROUNDED',
   numberEntryMode: 'DECIMAL',
   startWeekOnMonday: false,
